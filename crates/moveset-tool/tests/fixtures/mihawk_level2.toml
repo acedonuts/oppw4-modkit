@@ -1,0 +1,14 @@
+# Vanilla Mihawk whose charge attacks always use their level 2 variant.
+[mod]
+id = "mihawk_level2"
+name = "Mihawk: level 2 charge always"
+creator = "acedonuts"
+
+[moveset]
+entry = 82
+register_on = ["mihawk"]
+
+[[moveset.set]]            # level 2 rows (condition 0x264, no second condition) -> always (0x262)
+section = 12
+where = { w6 = 0x264, w7 = 0xffffffff }
+set = { w6 = 0x262 }

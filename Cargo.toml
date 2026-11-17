@@ -1,0 +1,19 @@
+[workspace]
+members = ["plugins/moveset_patcher", "crates/moveset-tool", "plugins/skin_patcher"]
+resolver = "2"
+
+[workspace.package]
+edition = "2021"
+version = "0.1.0"
+license = "MIT OR Apache-2.0"
+
+[workspace.dependencies]
+asm = { git = "https://github.com/Glubus/oppw4-patcher", rev = "aabff2152c9a36c6907250e4eed14c960260e7f3" }
+lua-api = { git = "https://github.com/Glubus/oppw4-patcher", rev = "aabff2152c9a36c6907250e4eed14c960260e7f3" }
+plugin-sdk = { git = "https://github.com/Glubus/oppw4-patcher", rev = "aabff2152c9a36c6907250e4eed14c960260e7f3" }
+mlua = { version = "0.10", features = ["lua54", "vendored"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+toml = "0.8"
+zip = { version = "2", default-features = false, features = ["deflate"] }
+flate2 = "1"

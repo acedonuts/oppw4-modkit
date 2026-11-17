@@ -1,0 +1,26 @@
+[mod]
+id = "brook_costume_add"
+name = "Brook (New World): pre-timeskip Brook as a second costume (two counted entries)"
+creator = "acedonuts"
+
+[shared]
+register_on = ["brook"]
+
+[[shared.costume_add]]
+actor = 59
+character = "Brook (New World)"
+variant = 29
+slot = 1
+rec02 = 8
+preview = 8
+rec08 = 8
+
+[[shared.costume_add]]
+actor = 59
+variant = 29
+slot = 2
+
+[[shared.costume_add]]
+actor = 59
+variant = 412
+slot = 3

@@ -1,0 +1,4 @@
+[plugin]
+id = "moveset_patcher"
+version = "0.3.0"
+entry = "moveset_patcher.dll"

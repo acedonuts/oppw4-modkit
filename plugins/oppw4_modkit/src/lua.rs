@@ -1,0 +1,628 @@
+use std::{
+    ffi::{c_void, CString},
+    fs,
+    io::Read,
+    path::{Path, PathBuf},
+};
+
+use mlua::{Function, Lua, Table};
+use oppw4_modkit::recipe::Recipe;
+use plugin_sdk::{cstring_lossy, HostApi, Oppw4LuaModule, PluginError};
+
+use crate::{
+    constants::{MODULE_IDS, PLUGIN_ID},
+    log, payload, state,
+};
+
+pub(crate) fn register(host: HostApi<'_>) {
+    for name in &MODULE_IDS {
+        let id = cstring_lossy(name);
+        let module = module_descriptor(&id, name);
+        let result = match host.lua().register_module(&module) {
+            Ok(()) => 0,
+            Err(PluginError::HostCallFailed { code, .. }) => code,
+            Err(_) => -1,
+        };
+        if result != 0 {
+            log::write(
+                host,
+                format!("{name} lua module register failed result={result}"),
+            );
+        }
+    }
+}
+
+fn module_descriptor(id: &CString, name: &'static &'static str) -> Oppw4LuaModule {
+    Oppw4LuaModule {
+        plugin_id: id.as_ptr(),
+        module_name: id.as_ptr(),
+        module_context: (name as *const &'static str).cast_mut().cast(),
+        register: Some(register_moveset_module),
+    }
+}
+
+unsafe extern "system" fn register_moveset_module(context: *mut c_void, lua: *mut c_void) -> i32 {
+    let Some(lua) = lua.cast::<Lua>().as_ref() else {
+        return -1;
+    };
+    let Some(name) = context.cast::<&'static str>().as_ref() else {
+        return -1;
+    };
+    match moveset_module(lua, name).and_then(|table| lua_api::register_module(lua, name, table)) {
+        Ok(()) => 0,
+        Err(_) => -2,
+    }
+}
+
+fn moveset_module(lua: &Lua, name: &str) -> mlua::Result<Table> {
+    let table = lua.create_table()?;
+    table.set("id", name)?;
+    table.set("moveset", lua.create_function(moveset_definition)?)?;
+    table.set("moveset_file", lua.create_function(moveset_file)?)?;
+    table.set("patch", lua.create_function(patch)?)?;
+    table.set(
+        "__oppw4_on_import",
+        lua.create_function(|lua, ()| register_character_extensions(lua))?,
+    )?;
+    Ok(table)
+}
+
+fn register_character_extensions(lua: &Lua) -> mlua::Result<()> {
+    let register: Function = lua.globals().get("__oppw4_register_character_method")?;
+    register.call::<()>((
+        PLUGIN_ID,
+        "replace_movesets",
+        lua.create_function(replace_movesets)?,
+    ))?;
+    crate::skin::lua::add_character_methods(lua, PLUGIN_ID)
+}
+
+fn moveset_definition(lua: &Lua, definition: Table) -> mlua::Result<Table> {
+    let (payload, file_entry) =
+        if let Some(path) = definition.get::<Option<String>>("payload_file")? {
+            read_payload_file(lua, Path::new(&path))?
+        } else {
+            (payload::from_lua_table(definition.clone())?, None)
+        };
+
+    let output = lua.create_table()?;
+    if let Some(entry) = definition.get::<Option<u16>>("target_entry")? {
+        output.set("target_entry", entry)?;
+    }
+    if let Some(entry) = definition.get::<Option<u16>>("entry")?.or(file_entry) {
+        output.set("source_entry", entry)?;
+    }
+    output.set("payload", lua.create_string(&payload)?)?;
+    Ok(output)
+}
+
+fn moveset_file(lua: &Lua, path: String) -> mlua::Result<Table> {
+    let source = read_mod_text(lua, Path::new(&path))?;
+    let definition = lua.load(&source).set_name(path).eval::<Table>()?;
+    moveset_definition(lua, definition)
+}
+
+fn patch(lua: &Lua, path: String) -> mlua::Result<()> {
+    let text = read_mod_text(lua, Path::new(&path))?;
+    let recipe = Recipe::parse(&text)
+        .map_err(|error| mlua::Error::external(format!("{path}: {error}")))?;
+    let mod_id = lua
+        .globals()
+        .get::<Option<String>>("__oppw4_mod_id")?
+        .unwrap_or_default();
+    let id = recipe.info.id.clone();
+    let queued = state::with_mut(|state| state.queue_recipe(recipe))
+        .ok_or_else(|| mlua::Error::external("moveset_patcher state is not initialized"))?;
+    log::write_global(format!(
+        "moveset edits queued mod={mod_id} recipe={id} file={path} queued={queued}"
+    ));
+    Ok(())
+}
+
+fn replace_movesets(lua: &Lua, (character, moveset): (Table, Table)) -> mlua::Result<()> {
+    let entry = resolve_entry(&character, &moveset)?;
+    let payload = moveset
+        .get::<Option<mlua::String>>("payload")?
+        .ok_or_else(|| mlua::Error::external("replace_movesets expects moveset.payload"))?;
+    let character_name = character
+        .get::<Option<String>>("canonical")?
+        .or_else(|| character.get::<Option<String>>("name").ok().flatten())
+        .unwrap_or_else(|| "unknown".to_string());
+    let payload_len = payload.as_bytes().len();
+    let mod_id = lua
+        .globals()
+        .get::<Option<String>>("__oppw4_mod_id")?
+        .unwrap_or_else(|| format!("character {character_name}"));
+    let warning = state::with_mut(|state| {
+        state.set_entry_patch(entry as usize, payload.as_bytes().to_vec(), &mod_id)
+    })
+    .ok_or_else(|| mlua::Error::external("moveset_patcher state is not initialized"))?;
+    if let Some(warning) = warning {
+        log::write_global(warning);
+    }
+    log::write_global(format!(
+        "moveset patch registered character={character_name} entry={entry} bytes={payload_len} patches={}",
+        state::with_mut(|state| state.edit_count()).unwrap_or(0)
+    ));
+    Ok(())
+}
+
+fn resolve_entry(character: &Table, moveset: &Table) -> mlua::Result<u16> {
+    if let Some(entry) = moveset.get::<Option<u16>>("target_entry")? {
+        return Ok(entry);
+    }
+    if let Some(entry) = character.get::<Option<u16>>("moveset_linkdata_entry")? {
+        return Ok(entry);
+    }
+    let name = character
+        .get::<Option<String>>("canonical")?
+        .or_else(|| character.get::<Option<String>>("name").ok().flatten())
+        .unwrap_or_default();
+    if let Some(entry) = fallback_entry(&name) {
+        return Ok(entry);
+    }
+    if let Some(entry) = moveset.get::<Option<u16>>("entry")? {
+        return Ok(entry);
+    }
+    if let Some(entry) = moveset.get::<Option<u16>>("source_entry")? {
+        return Ok(entry);
+    }
+    Err(mlua::Error::external(format!(
+        "no moveset LINKDATA_A entry known for character={name}; pass target_entry = ... in moveset()"
+    )))
+}
+
+fn fallback_entry(name: &str) -> Option<u16> {
+    match normalize(name).as_str() {
+        "garp" | "garp_yng" | "young_garp" => Some(247),
+        "rayleigh" | "rayleigh_yng" | "young_rayleigh" => Some(248),
+        _ => None,
+    }
+}
+
+fn read_payload_file(lua: &Lua, path: &Path) -> mlua::Result<(Vec<u8>, Option<u16>)> {
+    if is_current_mod_zip(lua)? {
+        let bytes = read_mod_bytes(lua, path)?;
+        return match path.extension().and_then(|extension| extension.to_str()) {
+            Some(extension) if extension.eq_ignore_ascii_case("json") => {
+                let text = String::from_utf8(bytes).map_err(mlua::Error::external)?;
+                let entry = payload::json_entry(&text).map_err(mlua::Error::external)?;
+                let bytes = payload::from_json_str(&text).map_err(mlua::Error::external)?;
+                Ok((bytes, entry))
+            }
+            Some(extension) if extension.eq_ignore_ascii_case("bin") => Ok((bytes, None)),
+            Some(extension)
+                if extension.eq_ignore_ascii_case("txt")
+                    || extension.eq_ignore_ascii_case("hex") =>
+            {
+                let text = String::from_utf8(bytes).map_err(mlua::Error::external)?;
+                crate::hex::parse_payload(&text)
+                    .map(|payload| (payload, None))
+                    .map_err(mlua::Error::external)
+            }
+            Some(extension) => Err(mlua::Error::external(format!(
+                "unsupported patch extension: {extension}"
+            ))),
+            None => Err(mlua::Error::external("patch missing extension")),
+        };
+    }
+    let path = resolve_directory_mod_file(lua, path)?;
+    if path
+        .extension()
+        .is_some_and(|extension| extension.eq_ignore_ascii_case("json"))
+    {
+        let text = fs::read_to_string(&path).map_err(mlua::Error::external)?;
+        let entry = payload::json_entry(&text).map_err(mlua::Error::external)?;
+        let bytes = payload::from_json_str(&text).map_err(mlua::Error::external)?;
+        return Ok((bytes, entry));
+    }
+    crate::hex::read_payload(&path)
+        .map(|payload| (payload, None))
+        .map_err(mlua::Error::external)
+}
+
+fn read_mod_text(lua: &Lua, path: &Path) -> mlua::Result<String> {
+    if is_current_mod_zip(lua)? {
+        let bytes = read_mod_bytes(lua, path)?;
+        return String::from_utf8(bytes).map_err(mlua::Error::external);
+    }
+    let path = resolve_directory_mod_file(lua, path)?;
+    fs::read_to_string(path).map_err(mlua::Error::external)
+}
+
+fn read_mod_bytes(lua: &Lua, path: &Path) -> mlua::Result<Vec<u8>> {
+    if !is_safe_relative_file(path) {
+        return Err(mlua::Error::external(format!(
+            "moveset file path must be relative to the current mod folder: {}",
+            path.display()
+        )));
+    }
+    if is_current_mod_zip(lua)? {
+        let zip_path = mod_root(lua)?;
+        let zip_root = lua
+            .globals()
+            .get::<Option<String>>("__oppw4_mod_zip_root")?
+            .unwrap_or_default();
+        return read_zip_entry(&zip_path, &zip_entry_path(&zip_root, path))
+            .map_err(mlua::Error::external);
+    }
+    let path = resolve_directory_mod_file(lua, path)?;
+    fs::read(path).map_err(mlua::Error::external)
+}
+
+fn resolve_directory_mod_file(lua: &Lua, path: &Path) -> mlua::Result<PathBuf> {
+    if !is_safe_relative_file(path) {
+        return Err(mlua::Error::external(format!(
+            "moveset file path must be relative to the current mod folder: {}",
+            path.display()
+        )));
+    }
+    Ok(mod_root(lua)?.join(path))
+}
+
+fn mod_root(lua: &Lua) -> mlua::Result<PathBuf> {
+    let root = lua
+        .globals()
+        .get::<Option<String>>("__oppw4_mod_root")?
+        .ok_or_else(|| mlua::Error::external("missing current Lua mod root"))?;
+    Ok(PathBuf::from(root))
+}
+
+fn is_current_mod_zip(lua: &Lua) -> mlua::Result<bool> {
+    Ok(lua
+        .globals()
+        .get::<Option<bool>>("__oppw4_mod_is_zip")?
+        .unwrap_or(false))
+}
+
+fn read_zip_entry(path: &Path, entry_name: &str) -> std::io::Result<Vec<u8>> {
+    let file = fs::File::open(path)?;
+    let mut archive = zip::ZipArchive::new(file).map_err(zip_error)?;
+    let mut entry = archive.by_name(entry_name).map_err(zip_error)?;
+    let mut bytes = Vec::new();
+    entry.read_to_end(&mut bytes)?;
+    Ok(bytes)
+}
+
+fn zip_entry_path(root: &str, entry_name: &Path) -> String {
+    let entry_name = entry_name.to_string_lossy().replace('\\', "/");
+    if root.is_empty() {
+        entry_name
+    } else {
+        format!("{root}{entry_name}")
+    }
+}
+
+fn zip_error(error: zip::result::ZipError) -> std::io::Error {
+    std::io::Error::other(error)
+}
+
+fn is_safe_relative_file(path: &Path) -> bool {
+    !path.is_absolute()
+        && path.components().all(|component| {
+            matches!(
+                component,
+                std::path::Component::Normal(_) | std::path::Component::CurDir
+            )
+        })
+        && path.file_name().is_some()
+}
+
+fn normalize(value: &str) -> String {
+    value
+        .chars()
+        .flat_map(char::to_lowercase)
+        .map(|ch| if ch.is_ascii_alphanumeric() { ch } else { '_' })
+        .collect::<String>()
+        .trim_matches('_')
+        .to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn requiring_moveset_patcher_adds_replace_method() {
+        let lua = Lua::new();
+        lua_api::install_runtime(&lua).expect("runtime");
+        let module = moveset_module(&lua, "moveset_patcher").expect("module");
+        lua_api::register_module(&lua, "moveset_patcher", module).expect("register");
+
+        let has_method: bool = lua
+            .load(
+                r#"
+                require("moveset_patcher")
+                local garp = character.find("garp")
+                return garp.replace_movesets ~= nil
+            "#,
+            )
+            .eval()
+            .expect("eval");
+
+        assert!(has_method);
+    }
+
+    fn run_descriptor(lua: &Lua, name: &'static &'static str) {
+        let id = cstring_lossy(name);
+        let module = module_descriptor(&id, name);
+        let plugin_id = unsafe { std::ffi::CStr::from_ptr(module.plugin_id) };
+        assert_eq!(plugin_id.to_str().unwrap(), *name);
+        let module_name = unsafe { std::ffi::CStr::from_ptr(module.module_name) };
+        assert_eq!(module_name.to_str().unwrap(), *name);
+        let register = module.register.expect("register fn");
+        let result = unsafe {
+            register(
+                module.module_context,
+                (lua as *const Lua).cast_mut().cast(),
+            )
+        };
+        assert_eq!(result, 0, "{name}");
+    }
+
+    #[test]
+    fn module_registers_under_each_id() {
+        assert_eq!(MODULE_IDS, ["oppw4_modkit", "moveset_patcher"]);
+        for name in &MODULE_IDS {
+            let lua = Lua::new();
+            lua_api::install_runtime(&lua).expect("runtime");
+            run_descriptor(&lua, name);
+            let (id, has_method): (String, bool) = lua
+                .load(format!(
+                    r#"
+                    local mp = require("{name}")
+                    return mp.id, character.find("garp").replace_movesets ~= nil
+                "#
+                ))
+                .eval()
+                .expect("eval");
+            assert_eq!(id, *name);
+            assert!(has_method, "{name}");
+        }
+    }
+
+    #[test]
+    fn a_mod_naming_only_oppw4_modkit_gets_the_skin_methods() {
+        let lua = Lua::new();
+        lua_api::install_runtime(&lua).expect("runtime");
+        run_descriptor(&lua, &PLUGIN_ID);
+        let has_methods: bool = lua
+            .load(
+                r#"
+                require("oppw4_modkit")
+                local law = character.find("law")
+                law:replace_costume(3, "my_model.g1m")
+                law:replace_portrait(2, "portrait.g1t")
+                return law.replace_costume ~= nil and law.replace_portrait ~= nil
+            "#,
+            )
+            .eval()
+            .expect("eval");
+        assert!(has_methods);
+    }
+
+    #[test]
+    fn two_ids_load_in_one_state() {
+        let lua = Lua::new();
+        lua_api::install_runtime(&lua).expect("runtime");
+        for name in &MODULE_IDS {
+            run_descriptor(&lua, name);
+        }
+        let has_method: bool = lua
+            .load(
+                r#"
+                local a = require("oppw4_modkit")
+                local b = require("moveset_patcher")
+                return a.patch ~= nil and b.patch ~= nil
+                    and character.find("garp").replace_movesets ~= nil
+            "#,
+            )
+            .eval()
+            .expect("eval");
+        assert!(has_method);
+    }
+
+    #[test]
+    fn readable_section_payload_builds_definition() {
+        let lua = Lua::new();
+        let definition = lua
+            .load(
+                r#"
+                return {
+                    entry = 247,
+                    section_count = 2,
+                    sections = {
+                        { index = 0, record_size = 16, records = {
+                            { 1, 2, 3, 4 },
+                        }},
+                        { index = 1, words = { 5, 6 } },
+                    },
+                }
+            "#,
+            )
+            .eval::<Table>()
+            .expect("table");
+
+        let moveset = moveset_definition(&lua, definition).expect("definition");
+
+        assert_eq!(
+            moveset.get::<u16>("source_entry").expect("source_entry"),
+            247
+        );
+        let payload = moveset.get::<mlua::String>("payload").expect("payload");
+        assert!(!payload.as_bytes().is_empty());
+    }
+
+    #[test]
+    fn moveset_file_loads_readable_lua_table() {
+        let lua = Lua::new();
+        let root =
+            std::env::temp_dir().join(format!("oppw4-moveset-readable-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).expect("root");
+        std::fs::write(
+            root.join("moveset.lua"),
+            r#"
+            return {
+              entry = 247,
+              section_count = 1,
+              sections = {
+                { index = 0, record_size = 16, records = {
+                  { 1, 2, 3, 4 },
+                }},
+              },
+            }
+            "#,
+        )
+        .expect("write");
+        lua.globals()
+            .set("__oppw4_mod_root", root.to_string_lossy().to_string())
+            .expect("root global");
+        lua.globals()
+            .set("__oppw4_mod_is_zip", false)
+            .expect("zip global");
+
+        let moveset = moveset_file(&lua, "moveset.lua".to_string()).expect("moveset file");
+
+        assert_eq!(
+            moveset.get::<u16>("source_entry").expect("source_entry"),
+            247
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn moveset_file_loads_nested_zip_payload() {
+        let lua = Lua::new();
+        let root =
+            std::env::temp_dir().join(format!("oppw4-moveset-zip-readable-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).expect("root");
+        let zip_path = root.join("okiku_moveset.zip");
+        write_zip(
+            &zip_path,
+            &[
+                (
+                    "okiku_moveset/mod.lua",
+                    r#"local moveset_patcher = require("moveset_patcher")"#,
+                ),
+                (
+                    "okiku_moveset/moveset.lua",
+                    r#"
+                    return {
+                      entry = 231,
+                      section_count = 1,
+                      sections = {
+                        { index = 0, record_size = 16, records = {
+                          { 1, 2, 3, 4 },
+                        }},
+                      },
+                    }
+                    "#,
+                ),
+            ],
+        );
+        lua.globals()
+            .set("__oppw4_mod_root", zip_path.to_string_lossy().to_string())
+            .expect("root global");
+        lua.globals()
+            .set("__oppw4_mod_zip_root", "okiku_moveset/")
+            .expect("zip root global");
+        lua.globals()
+            .set("__oppw4_mod_is_zip", true)
+            .expect("zip global");
+
+        let moveset = moveset_file(&lua, "moveset.lua".to_string()).expect("moveset file");
+
+        assert_eq!(
+            moveset.get::<u16>("source_entry").expect("source_entry"),
+            231
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn moveset_file_loads_dumped_entry_when_available() {
+        let path = std::env::var_os("OPPW4_MOVESET_DUMP_TEST")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| {
+                PathBuf::from(
+                    r"D:\SteamLibrary\steamapps\common\OPPW4\mods\moveset_probe\entry_0069.lua",
+                )
+            });
+        if !path.is_file() {
+            return;
+        }
+
+        let lua = Lua::new();
+        let root = path.parent().expect("dump parent");
+        lua.globals()
+            .set("__oppw4_mod_root", root.to_string_lossy().to_string())
+            .expect("root global");
+        lua.globals()
+            .set("__oppw4_mod_is_zip", false)
+            .expect("zip global");
+
+        let moveset = moveset_file(
+            &lua,
+            path.file_name()
+                .expect("dump filename")
+                .to_string_lossy()
+                .to_string(),
+        )
+        .expect("dumped moveset file");
+
+        assert_eq!(
+            moveset.get::<u16>("source_entry").expect("source_entry"),
+            69
+        );
+        let payload = moveset.get::<mlua::String>("payload").expect("payload");
+        assert!(!payload.as_bytes().is_empty());
+    }
+
+    #[test]
+    fn replace_movesets_targets_character_entry_before_source_entry() {
+        crate::state::initialize(
+            PathBuf::from(r"C:\missing-game-root"),
+            PathBuf::from(r"C:\missing-mods-root"),
+        )
+        .ok();
+
+        let lua = Lua::new();
+        let character = lua
+            .load(
+                r#"
+                return {
+                    canonical = "garp",
+                    moveset_linkdata_entry = 247,
+                }
+                "#,
+            )
+            .eval::<Table>()
+            .expect("character");
+        let moveset = lua.create_table().expect("moveset");
+        moveset.set("source_entry", 69u16).expect("source entry");
+        moveset
+            .set(
+                "payload",
+                lua.create_string([1u8, 2, 3, 4]).expect("payload"),
+            )
+            .expect("payload");
+
+        replace_movesets(&lua, (character, moveset)).expect("replace");
+
+        let edits = crate::state::with_mut(|state| state.edit_count()).unwrap_or(0);
+        assert!(edits >= 1);
+    }
+
+    fn write_zip(path: &Path, entries: &[(&str, &str)]) {
+        let file = std::fs::File::create(path).expect("zip file");
+        let mut writer = zip::ZipWriter::new(file);
+        let options = zip::write::SimpleFileOptions::default();
+        for (name, text) in entries {
+            writer.start_file(*name, options).expect("zip entry");
+            std::io::Write::write_all(&mut writer, text.as_bytes()).expect("zip write");
+        }
+        writer.finish().expect("finish zip");
+    }
+}

@@ -1,0 +1,16 @@
+expect_sha256 = "197c5c89f7172cd83e29e1c63663ded6602f10c8e3820081c9042050a0cc19e8"
+
+[mod]
+id = "table_19"
+name = "Table 19 fixture"
+creator = "tables test"
+
+[vanilla]
+19 = 0xbe2659e6
+
+[[row]]
+table = 19
+op = "replace"
+key = { row = 3 }
+was = { w2 = 0x1000204 }
+set = { w2 = 0x1000205 }

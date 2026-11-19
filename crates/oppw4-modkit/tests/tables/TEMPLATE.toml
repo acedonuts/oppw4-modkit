@@ -1,0 +1,39 @@
+# Copy this file to tests/tables/<N>.toml (N = the entry number) and fill every <...>.
+# Then run, from $OPPW4 (PATCHER and OPPW4 as set in src/gamedata/ADDING-A-TABLE.md):
+#   python3 -I tools/table_layout.py expect $PATCHER/crates/oppw4-modkit/tests/tables/<N>.toml
+# and paste the printed sha256 into expect_sha256.
+#
+# The edit: one [[row]] on table N.
+#   key:  the form the table's `key` in tables.toml gives:
+#           ["w0"]                   key = { w0 = 0x... }
+#           ["w0", "w1"]             key = { w0 = 0x..., w1 = 0x... }
+#           ["row"]                  key = { row = <row number> }
+#           { group = "w0", by = "w1" }  key = { w0 = 0x..., w1 = 0x..., n = 0 }
+#   was:  the vanilla value of the word you change. Read row R, word W from the oppw4 checkout with
+#         python3 -I -c "import sys,struct; sys.path.insert(0,'tools'); import linkdata; b=linkdata.read_entry('<path to vanilla LINKDATA_A.BIN>', <N>); print(hex(struct.unpack_from('<I', b, <header> + <R>*<row_size> + 4*<W>)[0]))"
+#         (row 0's key words come from the same command with W = 0 and 1)
+#   set:  the new value; pick a word that is not part of the key.
+#
+# A kind "blocks" or "parts" table takes a different [[row]] (replace the one below with it):
+#   block = "raw":   op = "replace", key = { block = <b> }, bytes = "<the new block as hex, any length>"
+#   block = "names": op = "name_set", key = { block = <b> }, index = <name index>, name = "<new name>"
+#   kind "parts":    op = "replace", key = { part = "<part name>", row = <r> }, was = { w<word> = ... }, set = { w<word> = ... }
+#                    (read the word at <part start> + <r>*<part row_size> + 4*<W>)
+#   [vanilla]: the CRC32 of the vanilla entry (python3 -I -c "import sys,zlib; sys.path.insert(0,'tools'); import linkdata; print(hex(zlib.crc32(linkdata.read_entry('<path to vanilla LINKDATA_A.BIN>', <N>))))")
+
+expect_sha256 = "<sha256 from table_layout.py expect>"
+
+[mod]
+id = "table_<N>"
+name = "Table <N> fixture"
+creator = "tables test"
+
+[vanilla]
+<N> = <0x crc32>
+
+[[row]]
+table = <N>
+op = "replace"
+key = { w0 = <0x...> }
+was = { w<word> = <0x vanilla value> }
+set = { w<word> = <0x new value> }

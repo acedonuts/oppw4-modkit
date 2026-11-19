@@ -1,10 +1,13 @@
-# OPPW4 moveset patcher
+# OPPW4 modkit
 
-Two plugins for Glubus' One Piece: Pirate Warriors 4 loader:
+One plugin for Glubus' One Piece: Pirate Warriors 4 loader, `oppw4_modkit`:
 
-- `moveset_patcher` loads changed character movesets.
+- It loads changed character movesets. Mods that name `moveset_patcher` in their `mod.toml` load with it unchanged.
   - This is an extended version of `moveset_patcher`, originally made by Glubus. Their work, and documentation of their process, is the reason modding OPPW4 has become much more accessible.
-- `skin_patcher` is Glubus' skin plugin. There are no changes. It's included for convenience and potential future changes.
+- It also carries Glubus' skin plugin, `skin_patcher`, with no changes. Mods that name `skin_patcher` load with it unchanged.
+
+New mods name only `oppw4_modkit` (`plugins = ["oppw4_modkit"]` in `mod.toml`); `require("oppw4_modkit")` gives the
+moveset functions and the skin character methods. `moveset_patcher` and `skin_patcher` stay as aliases for old mods.
 
 ## What the moveset patcher does
 
@@ -28,9 +31,9 @@ Loads moveset changes for playable characters. The updates to this version let m
 1. Download `dinput8.dll` from Glubus' v0.2.1 release and put it in the game folder, next to `OPPW4.exe`.
 2. If you play on Linux or Steam Deck, set the game's Steam launch option to
    `WINEDLLOVERRIDES="dinput8=n,b" %command%`.
-3. Delete the old Moveset Plugin's folder from `plugins/` (the one containing `moveset_patcher.dll`).
-4. Extract the new moveset patcher next to `OPPW4.exe`.
+3. Delete the old `plugins/moveset_patcher/` and `plugins/skin_patcher/` folders from 0.3.0, and the community Moveset Plugin's folder (the one containing `moveset_patcher.dll`). Leaving any of them next to `plugins/oppw4_modkit/` registers the same plugin twice.
+4. Extract the modkit next to `OPPW4.exe`.
 
 ## Uninstall
 
-Delete the `plugins/moveset_patcher/` and `plugins/skin_patcher/` folders.
+Delete the `plugins/oppw4_modkit/` folder.

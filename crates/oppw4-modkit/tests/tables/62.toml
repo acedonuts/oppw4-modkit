@@ -1,0 +1,16 @@
+expect_sha256 = "b4b460e02be184551cb36238b02b9516fc2b371e326b26eb1df40a6c5f72bfb7"
+
+[mod]
+id = "table_62"
+name = "Table 62 fixture"
+creator = "tables test"
+
+[vanilla]
+62 = 0x08585b2a
+
+[[row]]
+table = 62
+op = "replace"
+key = { w0 = 0x1, w1 = 0x0, n = 0 }
+was = { w2 = 0x181 }
+set = { w2 = 0x180 }

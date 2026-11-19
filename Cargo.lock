@@ -207,21 +207,10 @@ checksum = "5e5032e24019045c762d3c0f28f5b6b8bbf38563a65908389bf7978758920897"
 [[package]]
 name = "lua-api"
 version = "0.1.0"
-source = "git+https://github.com/Glubus/oppw4-patcher?rev=17f3e7d85f2ab5ea9a001244b28d34de3498358d#17f3e7d85f2ab5ea9a001244b28d34de3498358d"
-dependencies = [
- "mlua",
- "struct-api 0.1.0 (git+https://github.com/Glubus/oppw4-patcher?rev=17f3e7d85f2ab5ea9a001244b28d34de3498358d)",
- "toml",
- "zip",
-]
-
-[[package]]
-name = "lua-api"
-version = "0.1.0"
 source = "git+https://github.com/Glubus/oppw4-patcher?rev=aabff2152c9a36c6907250e4eed14c960260e7f3#aabff2152c9a36c6907250e4eed14c960260e7f3"
 dependencies = [
  "mlua",
- "struct-api 0.1.0 (git+https://github.com/Glubus/oppw4-patcher?rev=aabff2152c9a36c6907250e4eed14c960260e7f3)",
+ "struct-api",
  "toml",
  "zip",
 ]
@@ -290,15 +279,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "moveset-tool"
-version = "0.1.0"
-dependencies = [
- "flate2",
- "serde",
- "toml",
-]
-
-[[package]]
 name = "num-traits"
 version = "0.2.19"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -314,28 +294,27 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9f7c3e4beb33f85d45ae3e3a1792185706c8e16d043238c593331cc7cd313b50"
 
 [[package]]
-name = "oppw4-moveset-patcher-plugin"
+name = "oppw4-modkit"
+version = "0.4.0"
+dependencies = [
+ "flate2",
+ "serde",
+ "toml",
+]
+
+[[package]]
+name = "oppw4-modkit-plugin"
 version = "0.3.0"
 dependencies = [
  "asm",
  "flate2",
- "lua-api 0.1.0 (git+https://github.com/Glubus/oppw4-patcher?rev=aabff2152c9a36c6907250e4eed14c960260e7f3)",
+ "lua-api",
  "mlua",
- "moveset-tool",
+ "oppw4-modkit",
  "plugin-sdk",
+ "rdb",
  "serde",
  "serde_json",
- "zip",
-]
-
-[[package]]
-name = "oppw4-skin-patcher-plugin"
-version = "0.1.0"
-dependencies = [
- "lua-api 0.1.0 (git+https://github.com/Glubus/oppw4-patcher?rev=17f3e7d85f2ab5ea9a001244b28d34de3498358d)",
- "mlua",
- "plugin-api",
- "rdb",
  "zip",
 ]
 
@@ -375,17 +354,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "19f132c84eca552bf34cab8ec81f1c1dcc229b811638f9d283dceabe58c5569e"
 
 [[package]]
-name = "plugin-api"
-version = "0.1.0"
-source = "git+https://github.com/Glubus/oppw4-patcher?rev=17f3e7d85f2ab5ea9a001244b28d34de3498358d#17f3e7d85f2ab5ea9a001244b28d34de3498358d"
-
-[[package]]
 name = "plugin-sdk"
 version = "0.1.0"
 source = "git+https://github.com/Glubus/oppw4-patcher?rev=aabff2152c9a36c6907250e4eed14c960260e7f3#aabff2152c9a36c6907250e4eed14c960260e7f3"
 dependencies = [
  "hooks",
- "lua-api 0.1.0 (git+https://github.com/Glubus/oppw4-patcher?rev=aabff2152c9a36c6907250e4eed14c960260e7f3)",
+ "lua-api",
  "mlua",
  "toml",
  "tracing",
@@ -412,7 +386,7 @@ dependencies = [
 [[package]]
 name = "rdb"
 version = "0.1.0"
-source = "git+https://github.com/Glubus/oppw4-patcher?rev=17f3e7d85f2ab5ea9a001244b28d34de3498358d#17f3e7d85f2ab5ea9a001244b28d34de3498358d"
+source = "git+https://github.com/Glubus/oppw4-patcher?rev=aabff2152c9a36c6907250e4eed14c960260e7f3#aabff2152c9a36c6907250e4eed14c960260e7f3"
 
 [[package]]
 name = "redox_syscall"
@@ -523,15 +497,6 @@ name = "smallvec"
 version = "1.15.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "67b1b7a3b5fe4f1376887184045fcf45c69e92af734b7aaddc05fb777b6fbd03"
-
-[[package]]
-name = "struct-api"
-version = "0.1.0"
-source = "git+https://github.com/Glubus/oppw4-patcher?rev=17f3e7d85f2ab5ea9a001244b28d34de3498358d#17f3e7d85f2ab5ea9a001244b28d34de3498358d"
-dependencies = [
- "serde",
- "serde_json",
-]
 
 [[package]]
 name = "struct-api"

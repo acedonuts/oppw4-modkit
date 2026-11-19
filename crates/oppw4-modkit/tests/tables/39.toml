@@ -1,0 +1,21 @@
+expect_sha256 = "09b0ae9e0c72e474e230410e16f08bb9a0df591c6ea72c1e4e63ddf18a1fa9d7"
+
+[mod]
+id = "table_39"
+name = "Table 39 fixture"
+creator = "tables test"
+
+[vanilla]
+39 = 0x763396eb
+
+[[row]]
+table = 39
+op = "add"
+key = {}
+row = [0xffffffff, 0x2908, 0x845, 0x0, 0xffffffff, 0xffff000a, 0xffff, 0xbf800000, 0x0, 0x0, 0x0, 0x0]
+
+[[row]]
+table = 39
+op = "add"
+key = {}
+row = [0xffffffff, 0x2c8d, 0x44c, 0x0, 0xffffffff, 0xffff000a, 0xffff, 0xbf800000, 0x0, 0x0, 0x0, 0x0]

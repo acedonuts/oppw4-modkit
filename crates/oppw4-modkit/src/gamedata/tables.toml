@@ -1,0 +1,237 @@
+# The LINKDATA_A row tables that `[[row]]` and `[[need]]` patches can name.
+# How to add one: ADDING-A-TABLE.md in this folder.
+#
+# Worked example (kind "rows"). Entry 57 measures as: 16-byte header, word 0 at +0x00 = 4 = the row count,
+# 4 rows of 16 bytes, no tail, word 0 unique in every row. That becomes:
+#
+#   [[table]]
+#   entry = 57                 # LINKDATA_A entry number
+#   name = "multipliers"       # what the game data is, lower_snake_case
+#   kind = "rows"              # optional; "rows" is the default, "blocks" and "parts" are below
+#   header = 16                # bytes before the first row (0 if row 0 starts at +0x00)
+#   count = "word0"            # "word0": word 0 is the row count (rewritten when rows are added or deleted)
+#                              # { fixed = N }: always N rows, bytes after them are kept as they are
+#                              # "to_end": as many whole rows as fit after the header
+#                              # { up_to = N }: as "to_end", but at most N rows (entry 0)
+#   row_size = 16              # bytes per row, a multiple of 4
+#   key = ["w0"]               # ["w0"]: word 0 is unique; ["w0", "w1"]: the pair is unique;
+#                              # ["row"]: no unique word, a patch names the row position;
+#                              # { group = "w0", by = "w1" }: groups of rows sharing w0, named by w1 and n;
+#                              # []: no key at all, add only
+#   ops = ["replace"]          # any of "replace", "add", "delete"
+#
+# Optional fields:
+#   start = 2572               # offset of row 0 when it is not `header` (entry 17)
+#   w0_is_row = true           # refuse a payload whose word 0 is not the row position
+#   add_at = "end"             # where an add goes: "sorted" by key (default) or "end"
+#
+# kind "blocks" (an offset table: word 0 = block count, the u32 block offsets, zero padding, blocks back to back):
+#   kind = "blocks"
+#   first_block = 0xd50        # offset of block 0 (= the first offset)
+#   block = "raw"              # "raw": op "replace" swaps a whole block; ops = ["replace"]
+#                              # "names": {u32 n, n x {u32 offset from the block start, u32 length incl. NUL},
+#                              #  names back to back, zero padding to 16}; op "name_set"; ops = ["name_set"]
+#
+# kind "parts" (several fixed tables in one payload; bytes no part names are kept as they are):
+#   kind = "parts"
+#   ops = ["replace"]
+#   [[table.part]]             # one per table, in payload order, not overlapping
+#   name = "actors"
+#   start = 0x0
+#   count = { fixed = 729 }
+#   row_size = 68
+
+[[table]]
+entry = 0
+name = "skills"
+header = 0
+count = { up_to = 2100 }
+row_size = 44
+key = ["w0"]
+w0_is_row = true
+ops = ["replace"]
+
+[[table]]
+entry = 17
+name = "growth_nodes"
+header = 0
+start = 2572
+count = { fixed = 7191 }
+row_size = 60
+key = ["w0"]
+w0_is_row = true
+ops = ["replace"]
+
+[[table]]
+entry = 19
+name = "skill_rows"
+header = 0
+count = { fixed = 101 }
+row_size = 116
+key = ["row"]
+ops = ["replace"]
+
+[[table]]
+entry = 39
+name = "effect_remap"
+header = 16
+count = "word0"
+row_size = 48
+key = []
+ops = ["add"]
+add_at = "end"
+
+[[table]]
+entry = 40
+name = "types"
+header = 16
+count = "word0"
+row_size = 144
+key = ["row"]
+ops = ["replace"]
+
+[[table]]
+entry = 50
+name = "skill_effects"
+header = 16
+count = { fixed = 250 }
+row_size = 32
+key = ["row"]
+ops = ["replace"]
+
+[[table]]
+entry = 59
+name = "attacks"
+header = 16
+count = "word0"
+row_size = 192
+key = ["w0"]
+ops = ["replace", "add", "delete"]
+
+[[table]]
+entry = 60
+name = "attack_launches"
+header = 16
+count = "word0"
+row_size = 48
+key = { group = "w0", by = "w1" }
+ops = ["replace", "add", "delete"]
+
+[[table]]
+entry = 61
+name = "attack_group_61"
+header = 16
+count = "word0"
+row_size = 16
+key = { group = "w0", by = "w1" }
+ops = ["replace", "add", "delete"]
+
+[[table]]
+entry = 62
+name = "attack_group_62"
+header = 16
+count = "word0"
+row_size = 16
+key = { group = "w0", by = "w1" }
+ops = ["replace", "add", "delete"]
+
+[[table]]
+entry = 63
+name = "attack_links"
+header = 16
+count = "word0"
+row_size = 48
+key = ["w0"]
+ops = ["replace", "add", "delete"]
+
+[[table]]
+entry = 64
+name = "hits"
+header = 16
+count = "word0"
+row_size = 96
+key = ["w0"]
+ops = ["replace", "add", "delete"]
+
+[[table]]
+entry = 67
+name = "form_groups"
+header = 16
+count = "word0"
+row_size = 16
+key = ["w0", "w1"]
+ops = ["replace", "add", "delete"]
+
+[[table]]
+entry = 53
+name = "attack_link_scales"
+header = 16
+count = "word0"
+row_size = 16
+key = ["w0", "w1"]
+ops = ["replace"]
+
+[[table]]
+entry = 3360
+name = "effects"
+header = 16
+count = "word0"
+row_size = 64
+key = ["row"]
+ops = ["replace", "add"]
+add_at = "end"
+
+[[table]]
+entry = 2908
+name = "valid_effects"
+header = 16
+count = "word0"
+row_size = 16
+key = ["w0"]
+ops = ["replace"]
+
+[[table]]
+entry = 3
+name = "actors_flags_categories_costumes"
+kind = "parts"
+ops = ["replace"]
+
+[[table.part]]
+name = "actors"
+start = 0x0
+count = { fixed = 729 }
+row_size = 68
+
+[[table.part]]
+name = "availability_flags"
+start = 0xc1a4
+count = { fixed = 300 }
+row_size = 4
+
+[[table.part]]
+name = "categories"
+start = 0xc654
+count = { fixed = 104 }
+row_size = 52
+
+[[table.part]]
+name = "costumes"
+start = 0xdb74
+count = { fixed = 704 }
+row_size = 32
+
+[[table]]
+entry = 33
+name = "animation_names"
+kind = "blocks"
+first_block = 0x350
+block = "names"
+ops = ["name_set"]
+
+[[table]]
+entry = 54
+name = "actor_blocks"
+kind = "blocks"
+first_block = 0xd50
+block = "raw"
+ops = ["replace"]

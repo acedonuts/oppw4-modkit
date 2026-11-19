@@ -1,0 +1,16 @@
+[package]
+name = "oppw4-modkit"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+name = "oppw4_modkit"
+path = "src/lib.rs"
+
+
+
+[dependencies]
+flate2.workspace = true
+serde.workspace = true
+toml.workspace = true

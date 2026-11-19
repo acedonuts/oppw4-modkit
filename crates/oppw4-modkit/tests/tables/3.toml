@@ -1,0 +1,16 @@
+expect_sha256 = "f172446d7ff4881f951eef06b23995c7296966a4ac953c2e87fb8edb2f1f0b2f"
+
+[mod]
+id = "table_3"
+name = "Table 3 fixture"
+creator = "tables test"
+
+[vanilla]
+3 = 0xf08e37cb
+
+[[row]]
+table = 3
+op = "replace"
+key = { part = "actors", row = 0 }
+was = { w0 = 0x1388 }
+set = { w0 = 0x1389 }

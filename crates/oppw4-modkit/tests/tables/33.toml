@@ -1,0 +1,16 @@
+expect_sha256 = "6c4106ecabd1562c1e534d6d8542954921ad1238b9d77faddccdb670c1d8ed1d"
+
+[mod]
+id = "table_33"
+name = "Table 33 fixture"
+creator = "tables test"
+
+[vanilla]
+33 = 0xda2f928c
+
+[[row]]
+table = 33
+op = "name_set"
+key = { block = 0 }
+index = 5
+name = "CE1ResourceAnimationModel［common_0005_renamed_longer］"

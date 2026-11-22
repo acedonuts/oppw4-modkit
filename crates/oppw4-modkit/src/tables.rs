@@ -1,5 +1,7 @@
 //! The shared tables in LINKDATA_A.
 
+use std::collections::BTreeSet;
+
 use crate::container::{read_u32, read_uint};
 
 pub const SKILLS_ENTRY: usize = 0;
@@ -181,6 +183,67 @@ pub fn cell_offset(
         ));
     }
     Ok(layout.header + row as usize * layout.stride + at)
+}
+
+/// Entry 6: one record per mission, then the page records that close the entry.
+pub const QUEST_ENTRY: usize = 6;
+pub const MISSION_START: usize = 0x78;
+pub const MISSION_RECORD_SIZE: usize = 0xdc;
+pub const MISSION_COUNT: u32 = 250;
+/// One `u16` level row per difficulty, Easy to Super Hard.
+pub const MISSION_LEVELS_AT: usize = 0x5c;
+pub const PAGE_COUNT: u32 = 61;
+pub const PAGE_RECORD_SIZE: usize = 0x58;
+/// `0xffff` marks a page no mission uses.
+pub const PAGE_MISSION_AT: usize = 0x30;
+pub const PAGE_LEVELS_AT: usize = 0x32;
+pub const DIFFICULTIES: usize = 4;
+/// Shown level is row + 1; row 30 is a 9999 sentinel, so levels stop at 30.
+pub const MAX_STAGE_LEVEL: i64 = 30;
+
+fn quest_page_start(bytes: &[u8]) -> Result<usize, String> {
+    let missions_end = MISSION_START + MISSION_COUNT as usize * MISSION_RECORD_SIZE;
+    let pages = PAGE_COUNT as usize * PAGE_RECORD_SIZE;
+    match bytes.len().checked_sub(pages) {
+        Some(start) if start >= missions_end => Ok(start),
+        _ => Err(format!(
+            "entry {QUEST_ENTRY} is {} bytes, too short for {MISSION_COUNT} mission records and {PAGE_COUNT} page records",
+            bytes.len()
+        )),
+    }
+}
+
+/// Offsets of the four level `u16`s of each mission, then of each page, and the page count.
+/// `pages` of `None` means every page a mission uses.
+pub fn stage_level_offsets(
+    bytes: &[u8],
+    missions: &BTreeSet<u32>,
+    pages: Option<&BTreeSet<u32>>,
+) -> Result<(Vec<usize>, usize), String> {
+    let page_start = quest_page_start(bytes)?;
+    let mut offsets = Vec::new();
+    for &mission in missions {
+        if mission >= MISSION_COUNT {
+            return Err(format!("mission {mission} is out of range; missions are 0..{}", MISSION_COUNT - 1));
+        }
+        let base = MISSION_START + mission as usize * MISSION_RECORD_SIZE + MISSION_LEVELS_AT;
+        offsets.extend((0..DIFFICULTIES).map(|level| base + level * 2));
+    }
+    let mut page_count = 0;
+    for page in 0..PAGE_COUNT {
+        let record = page_start + page as usize * PAGE_RECORD_SIZE;
+        let at = record + PAGE_MISSION_AT;
+        let wanted = match pages {
+            Some(list) => list.contains(&page),
+            None => u16::from_le_bytes([bytes[at], bytes[at + 1]]) != 0xffff,
+        };
+        if wanted {
+            page_count += 1;
+            let base = record + PAGE_LEVELS_AT;
+            offsets.extend((0..DIFFICULTIES).map(|level| base + level * 2));
+        }
+    }
+    Ok((offsets, page_count))
 }
 
 /// Entry 3: actor rows, the category records and the costume (variant) records.

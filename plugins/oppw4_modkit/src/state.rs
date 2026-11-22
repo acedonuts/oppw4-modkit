@@ -505,6 +505,31 @@ mod tests {
     }
 
     #[test]
+    fn stage_level_setting_30_serves_row_29_for_mission_131_only() {
+        let Some(path) = vanilla_only("stage_level_setting") else {
+            return;
+        };
+        let vanilla = LinkData::open(&path).unwrap();
+        let vanilla6 = vanilla.entry(6).unwrap();
+        let mut recipe = rows_recipe(
+            "levels",
+            "[[setting]]\nname = \"level\"\ndefault = 20\nmin = 1\nmax = 30\n\n[[shared.stage_level]]\nmissions = [131]\nlevel = { setting = \"level\" }\n",
+        );
+        recipe.vanilla.insert("6".to_string(), build::entry_crc(&vanilla6));
+        assert!(recipe.apply_settings("level = 30\n").is_empty());
+        let mut state = ProviderState::new(path);
+        state.queue_recipe(recipe);
+        let new6 = served(&mut state).entry(6).unwrap();
+        let at = 0x78 + 131 * 0xdc + 0x5c;
+        let changed: Vec<usize> = (0..new6.len()).filter(|&i| new6[i] != vanilla6[i]).collect();
+        let want: Vec<usize> = (0..4).map(|level| at + level * 2).collect();
+        assert_eq!(changed, want, "only the four level bytes of mission 131 may change");
+        for level in 0..4 {
+            assert_eq!(&new6[at + level * 2..at + level * 2 + 2], &[29, 0]);
+        }
+    }
+
+    #[test]
     fn effect_set_sets_entry_50_payload_offset_1730_to_999() {
         let Some(path) = vanilla_only("effect_set_entry_50") else {
             return;

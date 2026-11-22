@@ -25,7 +25,7 @@ use crate::{
         FORM_GROUPS_ENTRY, GROWTH_COPY_FIELDS, GROWTH_ENTRY, GROWTH_FIELDS, GROWTH_NODES_START,
         GROWTH_NODE_SIZE, HITS_ENTRY, HIT_ROW_SIZE, LAUNCHES_ENTRY, CHILD_ENTRIES, LINKED_ENTRIES,
         SKILL19_ENTRY, SKILL19_FIELDS, SKILLS_ENTRY, SKILL_COPY_KEEP, SKILL_FIELDS,
-        SKILL_ROW_SIZE,
+        SKILL_ROW_SIZE, QUEST_ENTRY, stage_level_offsets,
     },
 };
 
@@ -91,7 +91,8 @@ pub struct Applied {
     pub overrides: Vec<String>,
 }
 
-/// The load log of one `apply`: per mod in id order, writes, refusals, later-wins overrides, then a summary.
+/// The load log of one `apply`: per mod in id order, every edit written, every refusal, every
+/// later-wins override, then a summary line.
 pub fn log_lines(applied: &Applied) -> Vec<String> {
     let mut ids: BTreeSet<&str> = applied.applied.iter().map(String::as_str).collect();
     ids.extend(applied.refused.iter().map(|(id, _)| id.as_str()));
@@ -210,7 +211,12 @@ fn edit_lines(rows: &[RowPatch]) -> String {
         .join(", ")
 }
 
-/// Load-time build: `[shared]` edits first, then row patches on top; later mod by id wins, a clash refuses only that mod's table.
+/// Load-time build: refuses recipes one by one instead of failing the whole set.
+///
+/// A `[shared]` edit applies to the table first, then the row patches of every mod apply on top of
+/// it, so one mod's row patches and another mod's `[shared]` edit on one table both land. Where a
+/// shared edit and a row patch set one word differently, the later mod by id wins. A clash that
+/// cannot combine refuses only that mod's edits to that table.
 pub fn apply(linkdata: &LinkData, recipes: &[Recipe]) -> Applied {
     let mut applied = Applied::default();
     let mut crcs: BTreeMap<usize, Result<u32, String>> = BTreeMap::new();
@@ -818,6 +824,15 @@ pub fn build(
     check_row_patches(linkdata, &sorted)?;
     if config.layout == Layout::Patch {
         return build_patch(linkdata, &sorted).map_err(|error| error.to_string());
+    }
+    if let Some(recipe) = sorted
+        .iter()
+        .find(|recipe| !recipe.setting.is_empty() || !recipe.shared.stage_level.is_empty())
+    {
+        return Err(format!(
+            "{}: [[setting]] and [[shared.stage_level]] are read at load; build this recipe with --patch",
+            recipe.info.id
+        ));
     }
     if config.layout == Layout::Single && sorted.len() != 1 {
         return Err(format!("--single builds one recipe, got {}", sorted.len()));
@@ -1555,6 +1570,9 @@ fn build_shared(
             cells_vanilla.insert(entry, linkdata.entry(entry).map_err(BuildError::Other)?);
         }
     }
+    if needs(&|r| !r.shared.stage_level.is_empty()) {
+        cells_vanilla.insert(QUEST_ENTRY, linkdata.entry(QUEST_ENTRY).map_err(BuildError::Other)?);
+    }
 
     let mut skill_claims = Claims { merge, ..Claims::default() };
     let mut growth_claims = Claims { merge, ..Claims::default() };
@@ -1978,6 +1996,35 @@ fn build_shared(
             claims
                 .edits
                 .push(format!("{id}: entry {} {what}", set.entry));
+        }
+        for set in &shared.stage_level {
+            let level = recipe.value(&set.level).map_err(|error| fail(format!("{id}: {error}")))?;
+            if !(1..=tables::MAX_STAGE_LEVEL).contains(&level) {
+                return Err(fail(format!(
+                    "{id}: stage_level level {level} is not from 1 to {}",
+                    tables::MAX_STAGE_LEVEL
+                )));
+            }
+            let row = (level - 1) as u16;
+            let keep_higher = recipe.flag(set.keep_higher.as_ref()).map_err(|error| fail(format!("{id}: {error}")))?;
+            let (offsets, pages) =
+                stage_level_offsets(&cells_vanilla[&QUEST_ENTRY], &set.mission_set(), set.page_set().as_ref())
+                    .map_err(|error| fail(format!("{id}: {error}")))?;
+            let quest = &cells_vanilla[&QUEST_ENTRY];
+            let offsets: Vec<usize> = offsets
+                .into_iter()
+                .filter(|&at| !keep_higher || u16::from_le_bytes([quest[at], quest[at + 1]]) <= row)
+                .collect();
+            let what = format!(
+                "stage level {level} (row {row}){}: {} missions, {pages} pages, 4 difficulties",
+                if keep_higher { ", higher rows kept" } else { "" },
+                set.mission_set().len()
+            );
+            let claims = cell_claims.entry(QUEST_ENTRY).or_insert_with(|| Claims { merge, ..Claims::default() });
+            for at in offsets {
+                claims.claim(QUEST_ENTRY, at, &row.to_le_bytes(), id, what.clone())?;
+            }
+            claims.edits.push(format!("{id}: entry {QUEST_ENTRY} {what}"));
         }
         if let Some(vanilla) = &costumes_vanilla {
             build_costumes(vanilla, recipe, &mut costume_claims, &mut costume_lists, &mut costumes, report)?;

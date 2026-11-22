@@ -6,7 +6,7 @@ use std::{
 };
 
 use mlua::{Function, Lua, Table};
-use oppw4_modkit::recipe::Recipe;
+use oppw4_modkit::recipe::{Recipe, SETTINGS_FILE};
 use plugin_sdk::{cstring_lossy, HostApi, Oppw4LuaModule, PluginError};
 
 use crate::{
@@ -104,19 +104,65 @@ fn moveset_file(lua: &Lua, path: String) -> mlua::Result<Table> {
 
 fn patch(lua: &Lua, path: String) -> mlua::Result<()> {
     let text = read_mod_text(lua, Path::new(&path))?;
-    let recipe = Recipe::parse(&text)
+    let mut recipe = Recipe::parse(&text)
         .map_err(|error| mlua::Error::external(format!("{path}: {error}")))?;
     let mod_id = lua
         .globals()
         .get::<Option<String>>("__oppw4_mod_id")?
         .unwrap_or_default();
     let id = recipe.info.id.clone();
+    if !recipe.setting.is_empty() {
+        let args: Vec<String> = std::env::args().skip(1).collect();
+        let env = |name: &str| std::env::var(name).ok();
+        for line in read_settings(lua, &mut recipe, Path::new(&path), &mod_id, &args, env)? {
+            log::write_global(format!("settings mod={mod_id} recipe={id}: {line}"));
+        }
+        if recipe.changes_nothing() {
+            log::write_global(format!("moveset edits skipped mod={mod_id} recipe={id}: nothing left to apply"));
+            return Ok(());
+        }
+    }
     let queued = state::with_mut(|state| state.queue_recipe(recipe))
         .ok_or_else(|| mlua::Error::external("moveset_patcher state is not initialized"))?;
     log::write_global(format!(
         "moveset edits queued mod={mod_id} recipe={id} file={path} queued={queued}"
     ));
     Ok(())
+}
+
+/// Reads the settings file next to the edits file into the recipe, writing it with the defaults
+/// when a folder mod has none. Returns the lines to log.
+fn read_settings(
+    lua: &Lua,
+    recipe: &mut Recipe,
+    edits: &Path,
+    mod_id: &str,
+    args: &[String],
+    env: impl Fn(&str) -> Option<String>,
+) -> mlua::Result<Vec<String>> {
+    let file = edits.with_file_name(SETTINGS_FILE);
+    let mut lines = Vec::new();
+    let text = if is_current_mod_zip(lua)? {
+        read_mod_bytes(lua, &file).ok().map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
+    } else {
+        let full = resolve_directory_mod_file(lua, &file)?;
+        if full.is_file() {
+            Some(fs::read_to_string(&full).map_err(mlua::Error::external)?)
+        } else {
+            match fs::write(&full, recipe.settings_text()) {
+                Ok(()) => lines.push(format!("wrote {} with the defaults", full.display())),
+                Err(error) => lines.push(format!("could not write {}: {error}", full.display())),
+            }
+            None
+        }
+    };
+    if let Some(text) = text {
+        lines.extend(recipe.apply_settings(&text));
+    }
+    lines.extend(recipe.apply_launch_overrides(mod_id, args, env));
+    let values: Vec<String> = recipe.settings.iter().map(|(name, value)| format!("{name}={value}")).collect();
+    lines.push(format!("values {}", values.join(" ")));
+    Ok(lines)
 }
 
 fn replace_movesets(lua: &Lua, (character, moveset): (Table, Table)) -> mlua::Result<()> {
@@ -321,6 +367,83 @@ fn normalize(value: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const LEVEL_RECIPE: &str = r#"
+[mod]
+id = "levels"
+name = "Levels"
+creator = "test"
+
+[[setting]]
+name = "level"
+label = "Enemy level"
+default = 20
+min = 1
+max = 30
+
+[[shared.stage_level]]
+missions = [1]
+level = { setting = "level" }
+"#;
+
+    fn settings_lua(test: &str) -> (Lua, PathBuf) {
+        let lua = Lua::new();
+        let root = std::env::temp_dir().join(format!("oppw4-settings-{test}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).expect("root");
+        lua.globals().set("__oppw4_mod_root", root.to_string_lossy().to_string()).expect("root global");
+        lua.globals().set("__oppw4_mod_is_zip", false).expect("zip global");
+        (lua, root)
+    }
+
+    #[test]
+    fn a_missing_settings_file_is_written_with_the_defaults() {
+        let (lua, root) = settings_lua("missing");
+        let mut recipe = Recipe::parse(LEVEL_RECIPE).expect("recipe");
+        let lines = read_settings(&lua, &mut recipe, Path::new("edits.toml"), "levels", &[], |_| None).expect("settings");
+        let written = std::fs::read_to_string(root.join(SETTINGS_FILE)).expect("written");
+        assert!(written.contains("\nlevel = 20\n"), "{written}");
+        assert!(lines.iter().any(|line| line.starts_with("wrote ")), "{lines:?}");
+        assert_eq!(recipe.settings["level"], 20);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn an_existing_settings_file_is_read_and_kept() {
+        let (lua, root) = settings_lua("existing");
+        std::fs::write(root.join(SETTINGS_FILE), "level = 30\n").expect("write");
+        let mut recipe = Recipe::parse(LEVEL_RECIPE).expect("recipe");
+        read_settings(&lua, &mut recipe, Path::new("edits.toml"), "levels", &[], |_| None).expect("settings");
+        assert_eq!(recipe.settings["level"], 30);
+        assert_eq!(std::fs::read_to_string(root.join(SETTINGS_FILE)).expect("kept"), "level = 30\n");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn launch_options_override_the_file_for_this_launch_only() {
+        let (lua, root) = settings_lua("launch");
+        std::fs::write(root.join(SETTINGS_FILE), "level = 30\n").expect("write");
+        let mut recipe = Recipe::parse(LEVEL_RECIPE).expect("recipe");
+        let args = vec!["-windowed".to_string(), "level=25".to_string()];
+        let lines = read_settings(&lua, &mut recipe, Path::new("edits.toml"), "levels", &args, |_| Some("5".into()))
+            .expect("settings");
+        assert_eq!(recipe.settings["level"], 25);
+        assert!(lines.iter().any(|line| line == "level=25 from launch options (command line)"), "{lines:?}");
+        assert_eq!(lines.last().map(String::as_str), Some("values level=25"));
+        assert_eq!(std::fs::read_to_string(root.join(SETTINGS_FILE)).expect("kept"), "level = 30\n");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_bad_setting_skips_the_edits_that_use_it() {
+        let (lua, root) = settings_lua("bad");
+        std::fs::write(root.join(SETTINGS_FILE), "level = 31\n").expect("write");
+        let mut recipe = Recipe::parse(LEVEL_RECIPE).expect("recipe");
+        let lines = read_settings(&lua, &mut recipe, Path::new("edits.toml"), "levels", &[], |_| None).expect("settings");
+        assert!(lines.iter().any(|line| line.contains("level = 31 is not a whole number from 1 to 30")), "{lines:?}");
+        assert!(recipe.changes_nothing());
+        let _ = std::fs::remove_dir_all(&root);
+    }
 
     #[test]
     fn requiring_moveset_patcher_adds_replace_method() {

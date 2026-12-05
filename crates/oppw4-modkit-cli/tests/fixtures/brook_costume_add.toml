@@ -1,0 +1,31 @@
+[mod]
+id = "brook_costume_add"
+name = "Brook (New World): pre-timeskip Brook as a second costume (two counted entries)"
+creator = "acedonuts"
+
+[shared]
+register_on = ["brook"]
+
+# The costume: pre-timeskip Brook, flags 0x01 -> 0x05.
+[[shared.costume_add]]
+actor = 59
+character = "Brook (New World)"
+variant = 29
+slot = 1
+# Record 29 points its +0x02, +0x06 (preview) and +0x08 at actor 8, as offered old-row costumes do
+# (+0x04 is already 8).
+rec02 = 8
+preview = 8
+rec08 = 8
+
+# Scaffold: a second counted position for the same look.
+[[shared.costume_add]]
+actor = 59
+variant = 29
+slot = 2
+
+# Scaffold: the current variant in a granted slot, for the other reading of it.
+[[shared.costume_add]]
+actor = 59
+variant = 412
+slot = 3

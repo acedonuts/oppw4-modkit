@@ -1,10 +1,10 @@
 [workspace]
-members = ["plugins/oppw4_modkit", "crates/oppw4-modkit"]
+members = ["plugins/oppw4_modkit", "crates/oppw4-modkit", "crates/oppw4-modkit-cli"]
 resolver = "2"
 
 [workspace.package]
 edition = "2021"
-version = "0.5.0"
+version = "0.6.0"
 license = "MIT OR Apache-2.0"
 
 [workspace.dependencies]

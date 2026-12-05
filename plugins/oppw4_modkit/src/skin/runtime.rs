@@ -41,9 +41,10 @@ pub fn initialize(api: &Oppw4PluginApi) -> i32 {
         .collect::<Vec<_>>();
     log::write_line(format!("legacy mod paths: {}", legacy_mod_paths.len()));
     let replacements = scan_known_archives(&paths, &catalog, legacy_mod_paths);
+    let served_indexes = build_served_indexes(&paths, &replacements);
     let plugin_id = cstring_lossy("skin_patcher");
     let replacement_count = replacements.len();
-    let registered = ffi::register_replacements(api, &plugin_id, replacements);
+    let registered = ffi::register_replacements(api, &plugin_id, replacements, served_indexes);
     log::write_line(format!(
         "skin_patcher registered replacements result={registered} count={}",
         replacement_count
@@ -174,6 +175,53 @@ fn scan_known_archives(
     attached
 }
 
+fn build_served_indexes(
+    paths: &RuntimePaths,
+    replacements: &[patching::VirtualReplacement],
+) -> Vec<patching::ServedIndex> {
+    let mut served_indexes = Vec::new();
+    for archive in ARCHIVES {
+        let added: Vec<_> = replacements
+            .iter()
+            .filter(|replacement| replacement.archive_name.eq_ignore_ascii_case(archive))
+            .filter(|replacement| replacement.template_block.is_some())
+            .collect();
+        if added.is_empty() {
+            continue;
+        }
+        let rdb_path = paths.rdb_root.join(format!("{archive}.rdb"));
+        let Ok(original) = std::fs::read(&rdb_path) else {
+            log::write_line(format!("{archive}: rdb not readable for added files"));
+            continue;
+        };
+        let manager = patching::VirtualManager::new(replacements.to_vec());
+        let Some(bytes) = patching::build_served_index(&original, archive, replacements, |buffer| {
+            manager.patch_archive_index_external_flags(archive, 0, buffer);
+        }) else {
+            log::write_line(format!("{archive}: served index build failed"));
+            continue;
+        };
+        for replacement in added {
+            log::write_line(format!(
+                "ADD FILE {archive}: id=0x{:08x} file={} size=0x{:x}",
+                replacement.hash,
+                replacement.file_name,
+                replacement.mod_size.unwrap_or_default()
+            ));
+        }
+        log::write_line(format!(
+            "{archive}: served index 0x{:x} -> 0x{:x} bytes",
+            original.len(),
+            bytes.len()
+        ));
+        served_indexes.push(patching::ServedIndex {
+            archive_name: archive.to_string(),
+            bytes,
+        });
+    }
+    served_indexes
+}
+
 fn load_disabled_hashes(paths: &RuntimePaths) -> HashSet<u32> {
     let path = paths.config_root.join("disabled_hashes.txt");
     let Ok(text) = std::fs::read_to_string(&path) else {
@@ -230,7 +278,11 @@ fn scan_archive(
         "{archive}: files={} matched={} hash_missing={} unresolved={}",
         counts.total, counts.matched, counts.hash_missing, counts.unresolved_names
     ));
-    patching::build_virtualization_table_from_assets(&scan, &assets)
+    let mut replacements = patching::build_virtualization_table_from_assets(&scan, &assets);
+    replacements.extend(patching::build_added_file_table(
+        &scan, &index, &assets, catalog,
+    ));
+    replacements
 }
 
 #[cfg(test)]

@@ -1,0 +1,40 @@
+[package]
+name = "oppw4-modkit-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+autotests = false
+
+[lib]
+name = "oppw4_modkit_cli"
+path = "src/lib.rs"
+
+[[bin]]
+name = "oppw4-modkit"
+path = "src/main.rs"
+
+[[bin]]
+name = "moveset-tool"
+path = "src/main.rs"
+
+[[bin]]
+name = "moveset-dump"
+path = "src/bin/moveset-dump.rs"
+
+[[test]]
+name = "convert"
+path = "tests/convert.rs"
+
+[[test]]
+name = "golden"
+path = "tests/golden.rs"
+
+[[test]]
+name = "patch"
+path = "tests/patch.rs"
+
+[dependencies]
+oppw4-modkit = { path = "../oppw4-modkit" }
+flate2.workspace = true
+serde.workspace = true
+toml.workspace = true

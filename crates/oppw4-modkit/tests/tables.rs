@@ -63,7 +63,13 @@ fn every_table_matches_its_fixture() {
     let linkdata = LinkData::open(&PathBuf::from(path)).unwrap();
     let fixtures = fixtures();
     let named: Vec<usize> = fixtures.iter().map(|f| f.name.parse().unwrap()).collect();
-    assert_eq!(named, table::entries(), "every table in tables.toml needs tests/tables/<entry>.toml");
+    for entry in &named {
+        assert!(table::spec(*entry).is_some(), "tests/tables/{entry}.toml names no table in tables.toml");
+    }
+    let mut firsts: Vec<usize> = table::specs().iter().map(|spec| spec.first).collect();
+    firsts.dedup();
+    let covered: Vec<usize> = named.iter().map(|entry| table::spec(*entry).unwrap().first).collect();
+    assert_eq!(firsts, covered, "every [[table]] block in tables.toml needs one tests/tables/<entry>.toml");
     for fixture in &fixtures {
         let entry: usize = fixture.name.parse().unwrap();
         let spec = table::spec(entry).unwrap();
@@ -81,7 +87,7 @@ fn every_table_matches_its_fixture() {
         let digest = sha256_hex(&applied.entries[&entry]);
         assert_eq!(digest, fixture.expect, "table {entry}: applied entry differs from expect_sha256");
 
-        for op in [Op::Replace, Op::Add, Op::Delete, Op::NameSet] {
+        for op in [Op::Replace, Op::Add, Op::Delete, Op::NameSet, Op::NameAdd, Op::SlotAdd] {
             if spec.allows(op) {
                 continue;
             }
@@ -91,6 +97,8 @@ fn every_table_matches_its_fixture() {
                 Op::Add => "add",
                 Op::Delete => "delete",
                 Op::NameSet => "name_set",
+                Op::NameAdd => "name_add",
+                Op::SlotAdd => "slot_add",
             };
             first_row(&mut doc).insert("op".into(), Value::String(name.into()));
             let reason = refusal(&linkdata, &doc);
@@ -243,8 +251,8 @@ fn block_ops_on_the_wrong_kind_are_refused() {
     row.insert("index".into(), Value::Integer(0));
     row.insert("name".into(), Value::String("x".into()));
     let reason = refusal(&linkdata, &on_raw);
-    eprintln!("name_set on raw table 54: {reason}");
-    assert!(reason.contains("table 54 takes no name_set; it is a raw blocks table"), "{reason}");
+    eprintln!("name_set on slot record table 54: {reason}");
+    assert!(reason.contains("table 54 takes no name_set; it is a slot record blocks table"), "{reason}");
 
     let mut bytes_on_rows = fixture_doc(40);
     first_row(&mut bytes_on_rows).insert("bytes".into(), Value::String("00".into()));

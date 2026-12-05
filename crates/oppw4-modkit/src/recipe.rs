@@ -7,14 +7,16 @@ use std::{
 use serde::Deserialize;
 
 use crate::rows::{Need, RowPatch};
+use crate::stage_script::{self, ScriptRecord, SCRIPT_ENTRIES};
 
 use crate::tables::{
     cell_layout, cell_in_row, character_actor, keyed_row_size, ATTACKS_ENTRY, CHILD_ENTRIES,
     COSTUMES_ENTRY, COSTUME_LIST_LEN, COSTUME_MENU_SLOTS, EFFECT_ENTRY, EFFECT_ROWS,
-    FORM_GROUPS_ENTRY, GROWTH_ENTRY, HITS_ENTRY, MAX_ACTOR, MAX_STAGE_LEVEL, MISSION_COUNT,
+    FORM_GROUPS_ENTRY, GROWTH_ENTRY, HITS_ENTRY, DIFFICULTIES, MAX_ACTOR, MAX_STAGE_LEVEL, MISSION_COUNT,
     PAGE_COUNT, QUEST_ENTRY, SKILL19_ENTRY, SKILL19_ROWS, SKILLS_ENTRY, VARIANT_COUNT,
     VARIANT_EXISTS, VARIANT_OFFERED,
 };
+use crate::container::uint_bytes;
 
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -127,20 +129,74 @@ impl Value {
     }
 }
 
-/// `true`, `false`, or `{ setting = "name" }` for a true/false setting's value.
+/// A block's `when`: `true`, `false`, one condition, or a list of conditions that must all hold.
 #[derive(Clone, Debug, Deserialize)]
 #[serde(untagged)]
-pub enum Flag {
+pub enum When {
     Fixed(bool),
-    Setting(SettingRef),
+    One(Condition),
+    All(Vec<Condition>),
 }
 
-impl Flag {
-    fn setting(&self) -> Option<&str> {
-        match self {
-            Self::Fixed(_) => None,
-            Self::Setting(by) => Some(&by.setting),
+/// `{ setting = "name" }` holds when a true/false setting is true, and `{ setting = "name", is = false }`
+/// when it is false. On a number setting, one of `above`, `at_least`, `below` or `at_most` compares
+/// its value: `{ setting = "level", above = 12 }`.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Condition {
+    pub setting: String,
+    pub above: Option<i64>,
+    pub at_least: Option<i64>,
+    pub below: Option<i64>,
+    pub at_most: Option<i64>,
+    pub is: Option<bool>,
+}
+
+impl Condition {
+    fn comparisons(&self) -> Vec<(&'static str, i64)> {
+        [("above", self.above), ("at_least", self.at_least), ("below", self.below), ("at_most", self.at_most)]
+            .into_iter()
+            .filter_map(|(word, bound)| bound.map(|bound| (word, bound)))
+            .collect()
+    }
+
+    fn holds(&self, value: i64) -> bool {
+        match self.comparisons().first() {
+            None => (value != 0) == self.is.unwrap_or(true),
+            Some(&("above", bound)) => value > bound,
+            Some(&("at_least", bound)) => value >= bound,
+            Some(&("below", bound)) => value < bound,
+            Some(&(_, bound)) => value <= bound,
         }
+    }
+
+    fn describe(&self, value: i64) -> String {
+        match self.comparisons().first() {
+            None => format!("setting {} is {}", self.setting, !self.is.unwrap_or(true)),
+            Some((word, bound)) => format!("setting {} = {value} is not {} {bound}", self.setting, word.replace('_', " ")),
+        }
+    }
+}
+
+impl When {
+    pub fn conditions(&self) -> &[Condition] {
+        match self {
+            Self::Fixed(_) => &[],
+            Self::One(condition) => std::slice::from_ref(condition),
+            Self::All(list) => list,
+        }
+    }
+
+    /// The first condition that fails with `settings`, or `None` when the block applies.
+    /// A setting missing from `settings` counts as 0.
+    fn failing<'a>(&'a self, settings: &BTreeMap<String, i64>) -> Option<Result<&'a Condition, ()>> {
+        if let Self::Fixed(on) = self {
+            return (!on).then_some(Err(()));
+        }
+        self.conditions()
+            .iter()
+            .find(|condition| !condition.holds(settings.get(&condition.setting).copied().unwrap_or(0)))
+            .map(Ok)
     }
 }
 
@@ -168,10 +224,13 @@ impl Select {
     }
 }
 
-/// Entry 6: set the enemy level of missions and pages on all four difficulties.
+/// Entry 6: set the enemy level of missions and pages on some or all of the four difficulties.
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct StageLevel {
+    /// Applied unless this is false; see [`When`] for the setting forms.
+    #[serde(default)]
+    pub when: Option<When>,
     /// `"all"` or mission ids.
     #[serde(default)]
     pub missions: Select,
@@ -183,9 +242,9 @@ pub struct StageLevel {
     pub pages: Select,
     /// Shown level, 1 to 30; the row written is one less.
     pub level: Value,
-    /// When true, a row whose vanilla value is above `level - 1` keeps its vanilla value.
+    /// Difficulty columns 0 to 3 to write; all four when left out.
     #[serde(default)]
-    pub keep_higher: Option<Flag>,
+    pub difficulties: Option<Vec<u32>>,
 }
 
 impl StageLevel {
@@ -203,6 +262,58 @@ impl StageLevel {
             Select::List(list) => Some(list.iter().copied().collect()),
         }
     }
+
+    pub fn difficulty_set(&self) -> BTreeSet<u32> {
+        match &self.difficulties {
+            None => (0..DIFFICULTIES as u32).collect(),
+            Some(list) => list.iter().copied().collect(),
+        }
+    }
+}
+
+/// `[[shared.script_block]]`: append one block to a stage-script entry, after the entry's own blocks.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ScriptBlock {
+    /// Applied unless this is false; see [`When`] for the setting forms.
+    #[serde(default)]
+    pub when: Option<When>,
+    /// Stage-script entry, 2426 to 2625.
+    pub entry: usize,
+    pub parent: u32,
+    pub key: u32,
+    /// The block's two flag bytes.
+    pub flags: [u8; 2],
+    /// Each a 32-byte record as 64 hex digits.
+    #[serde(default)]
+    pub conditions: Vec<String>,
+    /// Each a 32-byte record as 64 hex digits.
+    #[serde(default)]
+    pub effects: Vec<String>,
+}
+
+/// `[[shared.script_set]]`: set one field of one record of a block the vanilla entry already has.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ScriptSet {
+    /// Applied unless this is false; see [`When`] for the setting forms.
+    #[serde(default)]
+    pub when: Option<When>,
+    /// Stage-script entry, 2426 to 2625.
+    pub entry: usize,
+    /// Index of a block the vanilla entry already has.
+    pub block: usize,
+    /// `"effect"` or `"condition"`.
+    pub record: ScriptRecord,
+    /// The record's index in that block.
+    pub index: usize,
+    /// Byte offset in the 32-byte record, 2 to 31.
+    pub offset: usize,
+    /// 1, 2 or 4 bytes, little-endian.
+    pub width: usize,
+    /// The vanilla value; refused when the vanilla field differs.
+    pub from: u32,
+    pub value: u32,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -237,6 +348,8 @@ pub struct MovesetRecipe {
     pub add_record: Vec<AddRecord>,
     #[serde(default)]
     pub set: Vec<SetWords>,
+    #[serde(default)]
+    pub delete: Vec<RecordDelete>,
 }
 
 impl MovesetRecipe {
@@ -253,6 +366,9 @@ impl MovesetRecipe {
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct CopyMove {
+    /// Applied unless this is false; see [`When`] for the setting forms.
+    #[serde(default)]
+    pub when: Option<When>,
     pub from: u32,
     pub to: u32,
     /// Source moveset; the moveset being built when left out.
@@ -279,6 +395,9 @@ pub struct RecordFilter {
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct AddRecord {
+    /// Applied unless this is false; see [`When`] for the setting forms.
+    #[serde(default)]
+    pub when: Option<When>,
     pub section: usize,
     pub words: Vec<u32>,
     #[serde(default)]
@@ -288,6 +407,9 @@ pub struct AddRecord {
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct CopyRecords {
+    /// Applied unless this is false; see [`When`] for the setting forms.
+    #[serde(default)]
+    pub when: Option<When>,
     pub from_entry: usize,
     pub keys: Vec<u32>,
 }
@@ -295,10 +417,25 @@ pub struct CopyRecords {
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SetWords {
+    /// Applied unless this is false; see [`When`] for the setting forms.
+    #[serde(default)]
+    pub when: Option<When>,
     pub section: usize,
     #[serde(rename = "where")]
     pub matches: BTreeMap<String, OneOrMany>,
     pub set: BTreeMap<String, u32>,
+}
+
+/// Remove every record of `section` that matches `where`.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RecordDelete {
+    /// Applied unless this is false; see [`When`] for the setting forms.
+    #[serde(default)]
+    pub when: Option<When>,
+    pub section: usize,
+    #[serde(rename = "where")]
+    pub matches: BTreeMap<String, OneOrMany>,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -350,6 +487,10 @@ pub struct SharedRecipe {
     pub costume_add: Vec<CostumeAdd>,
     #[serde(default)]
     pub stage_level: Vec<StageLevel>,
+    #[serde(default)]
+    pub script_block: Vec<ScriptBlock>,
+    #[serde(default)]
+    pub script_set: Vec<ScriptSet>,
 }
 
 impl SharedRecipe {
@@ -368,11 +509,19 @@ impl SharedRecipe {
             && self.cell_set.is_empty()
             && self.costume_add.is_empty()
             && self.stage_level.is_empty()
+            && self.script_block.is_empty()
+            && self.script_set.is_empty()
     }
 
-    /// Edits that a character's Lua registration carries; entry 6 is not one.
+    /// Edits that a character's Lua registration carries; entry 6 and the stage-script entries are not.
     fn needs_register_on(&self) -> bool {
-        !Self { stage_level: Vec::new(), ..self.clone() }.is_empty()
+        !Self {
+            stage_level: Vec::new(),
+            script_block: Vec::new(),
+            script_set: Vec::new(),
+            ..self.clone()
+        }
+        .is_empty()
     }
 }
 
@@ -380,6 +529,9 @@ impl SharedRecipe {
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RowCopy {
+    /// Applied unless this is false; see [`When`] for the setting forms.
+    #[serde(default)]
+    pub when: Option<When>,
     pub entry: usize,
     pub from: u32,
     pub to: u32,
@@ -394,6 +546,9 @@ pub struct RowCopy {
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RowAdd {
+    /// Applied unless this is false; see [`When`] for the setting forms.
+    #[serde(default)]
+    pub when: Option<When>,
     pub entry: usize,
     pub words: Vec<u32>,
 }
@@ -402,6 +557,9 @@ pub struct RowAdd {
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct CellSet {
+    /// Applied unless this is false; see [`When`] for the setting forms.
+    #[serde(default)]
+    pub when: Option<When>,
     pub entry: usize,
     pub row: u32,
     /// Byte offset in the row.
@@ -414,6 +572,9 @@ pub struct CellSet {
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct CostumeAdd {
+    /// Applied unless this is false; see [`When`] for the setting forms.
+    #[serde(default)]
+    pub when: Option<When>,
     pub actor: u32,
     /// A guard only: refused when the character map names another actor.
     #[serde(default)]
@@ -453,6 +614,9 @@ fn default_costume_flags() -> u8 {
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct FormGroupAdd {
+    /// Applied unless this is false; see [`When`] for the setting forms.
+    #[serde(default)]
+    pub when: Option<When>,
     pub group: u32,
     pub actor: u32,
 }
@@ -460,6 +624,9 @@ pub struct FormGroupAdd {
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SkillCopy {
+    /// Applied unless this is false; see [`When`] for the setting forms.
+    #[serde(default)]
+    pub when: Option<When>,
     pub from: usize,
     pub to: usize,
     pub keep: Option<Vec<String>>,
@@ -468,6 +635,9 @@ pub struct SkillCopy {
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SkillSet {
+    /// Applied unless this is false; see [`When`] for the setting forms.
+    #[serde(default)]
+    pub when: Option<When>,
     pub row: usize,
     pub set: BTreeMap<String, u32>,
 }
@@ -482,6 +652,9 @@ pub struct NodeRef {
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct GrowthCopy {
+    /// Applied unless this is false; see [`When`] for the setting forms.
+    #[serde(default)]
+    pub when: Option<When>,
     pub from: NodeRef,
     pub to: NodeRef,
     pub fields: Option<Vec<String>>,
@@ -490,6 +663,9 @@ pub struct GrowthCopy {
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct GrowthSet {
+    /// Applied unless this is false; see [`When`] for the setting forms.
+    #[serde(default)]
+    pub when: Option<When>,
     pub node: NodeRef,
     pub set: BTreeMap<String, u32>,
 }
@@ -498,6 +674,9 @@ pub struct GrowthSet {
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SkillRowSet {
+    /// Applied unless this is false; see [`When`] for the setting forms.
+    #[serde(default)]
+    pub when: Option<When>,
     pub skill: u32,
     pub set: BTreeMap<String, u32>,
 }
@@ -506,6 +685,9 @@ pub struct SkillRowSet {
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct EffectSet {
+    /// Applied unless this is false; see [`When`] for the setting forms.
+    #[serde(default)]
+    pub when: Option<When>,
     #[serde(default)]
     pub row: Option<u32>,
     #[serde(default)]
@@ -516,6 +698,9 @@ pub struct EffectSet {
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct HitBits {
+    /// Applied unless this is false; see [`When`] for the setting forms.
+    #[serde(default)]
+    pub when: Option<When>,
     #[serde(rename = "move")]
     pub move_id: u32,
     pub word: usize,
@@ -529,6 +714,9 @@ pub struct HitBits {
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct AttackSet {
+    /// Applied unless this is false; see [`When`] for the setting forms.
+    #[serde(default)]
+    pub when: Option<When>,
     pub attack: u32,
     pub set: BTreeMap<String, u32>,
 }
@@ -544,6 +732,7 @@ impl Recipe {
         let mut recipe: Self = toml::from_str(text).map_err(|error| error.to_string())?;
         recipe.validate()?;
         recipe.settings = recipe.setting.iter().map(|setting| (setting.name.clone(), setting.default_value())).collect();
+        recipe.retain_blocks(|_, when| !matches!(when, Some(When::Fixed(false))));
         recipe.source = text.to_string();
         Ok(recipe)
     }
@@ -591,6 +780,8 @@ impl Recipe {
         if !shared.stage_level.is_empty() {
             entries.insert(QUEST_ENTRY);
         }
+        entries.extend(shared.script_block.iter().map(|block| block.entry));
+        entries.extend(shared.script_set.iter().map(|set| set.entry));
         entries
     }
 
@@ -632,19 +823,6 @@ impl Recipe {
                 .settings
                 .get(&by.setting)
                 .copied()
-                .ok_or_else(|| format!("no [[setting]] named {:?}", by.setting)),
-        }
-    }
-
-    /// The bool a `Flag` stands for, with settings at their current values; `None` is false.
-    pub fn flag(&self, flag: Option<&Flag>) -> Result<bool, String> {
-        match flag {
-            None | Some(Flag::Fixed(false)) => Ok(false),
-            Some(Flag::Fixed(true)) => Ok(true),
-            Some(Flag::Setting(by)) => self
-                .settings
-                .get(&by.setting)
-                .map(|value| *value != 0)
                 .ok_or_else(|| format!("no [[setting]] named {:?}", by.setting)),
         }
     }
@@ -715,11 +893,20 @@ impl Recipe {
                 .stage_level
                 .retain(|set| {
                     let uses = |name: Option<&str>| name.map_or(false, |name| bad.contains(name));
-                    !uses(set.level.setting()) && !uses(set.keep_higher.as_ref().and_then(Flag::setting))
+                    !uses(set.level.setting())
                 });
             let skipped = before - self.shared.stage_level.len();
             if skipped > 0 {
                 problems.push(format!("skipped {skipped} stage_level edit(s) that use a bad setting"));
+            }
+            let mut skipped = 0;
+            self.retain_blocks(|_, when| {
+                let keep = !when.map_or(false, |when| when.conditions().iter().any(|c| bad.contains(&c.setting)));
+                skipped += usize::from(!keep);
+                keep
+            });
+            if skipped > 0 {
+                problems.push(format!("skipped {skipped} edit block(s) whose when uses a bad setting"));
             }
         }
         problems
@@ -769,6 +956,106 @@ impl Recipe {
         lines
     }
 
+    /// Keeps the edit blocks for which `keep(kind, when)` is true.
+    fn retain_blocks(&mut self, mut keep: impl FnMut(&str, Option<&When>) -> bool) {
+        macro_rules! retain {
+            ($list:expr, $kind:expr) => {
+                $list.retain(|block| keep($kind, block.when.as_ref()))
+            };
+        }
+        let shared = &mut self.shared;
+        retain!(shared.form_group, "shared.form_group");
+        retain!(shared.skill_copy, "shared.skill_copy");
+        retain!(shared.skill_set, "shared.skill_set");
+        retain!(shared.growth_copy, "shared.growth_copy");
+        retain!(shared.growth_set, "shared.growth_set");
+        retain!(shared.skill_row_set, "shared.skill_row_set");
+        retain!(shared.effect_set, "shared.effect_set");
+        retain!(shared.hit_bits, "shared.hit_bits");
+        retain!(shared.attack_set, "shared.attack_set");
+        retain!(shared.row_copy, "shared.row_copy");
+        retain!(shared.row_add, "shared.row_add");
+        retain!(shared.cell_set, "shared.cell_set");
+        retain!(shared.costume_add, "shared.costume_add");
+        retain!(shared.stage_level, "shared.stage_level");
+        retain!(shared.script_block, "shared.script_block");
+        retain!(shared.script_set, "shared.script_set");
+        retain!(self.row, "row");
+        for moveset in self.moveset.iter_mut().chain(self.extra_moveset.iter_mut()) {
+            retain!(moveset.copy_records, "copy_records");
+            retain!(moveset.copy_move, "copy_move");
+            retain!(moveset.add_record, "add_record");
+            retain!(moveset.set, "set");
+            retain!(moveset.delete, "delete");
+            for copy in &mut moveset.copy_move {
+                retain!(copy.set, "copy_move.set");
+            }
+        }
+    }
+
+    /// Every `when` that names a setting, with its block kind.
+    pub(crate) fn when_settings(&self) -> Vec<(String, String)> {
+        let mut found = Vec::new();
+        self.clone().retain_blocks(|kind, when| {
+            for condition in when.map_or(&[][..], When::conditions) {
+                found.push((kind.to_string(), condition.setting.clone()));
+            }
+            true
+        });
+        found
+    }
+
+    /// True when a block's `when` names a setting, so the recipe is read at load.
+    pub fn has_setting_when(&self) -> bool {
+        !self.when_settings().is_empty()
+    }
+
+    /// Leaves out every block whose `when` is false with settings at their current values.
+    /// Returns one line per block left out by a setting.
+    pub fn switch_off(&mut self) -> Vec<String> {
+        let settings = self.settings.clone();
+        let mut lines = Vec::new();
+        self.retain_blocks(|kind, when| match when.and_then(|when| when.failing(&settings)) {
+            None => true,
+            Some(Err(())) => false,
+            Some(Ok(condition)) => {
+                let value = settings.get(&condition.setting).copied().unwrap_or(0);
+                lines.push(format!("{kind} block switched off: when {}", condition.describe(value)));
+                false
+            }
+        });
+        lines
+    }
+
+    /// A copy with blocks switched by `when` at the current settings, or, with `every_block`,
+    /// every block kept (the blocks a patch mod's files pin).
+    pub fn switched(&self, every_block: bool) -> Self {
+        let mut recipe = self.clone();
+        if !every_block {
+            recipe.switch_off();
+        }
+        recipe
+    }
+
+    /// A copy with every true/false setting a `when` names turned on, blocks not yet switched.
+    /// Number settings keep their values, so a comparison is judged at the value it has.
+    pub(crate) fn every_when_on(&self) -> Self {
+        let mut recipe = self.clone();
+        for name in self.when_bool_settings() {
+            recipe.settings.insert(name, 1);
+        }
+        recipe
+    }
+
+    /// The true/false settings a `when` names.
+    pub(crate) fn when_bool_settings(&self) -> BTreeSet<String> {
+        self.when_settings()
+            .into_iter()
+            .map(|(_, name)| name)
+            .filter(|name| self.setting.iter().any(|setting| &setting.name == name && setting.is_bool()))
+            .collect()
+    }
+
     /// True when nothing is left to apply.
     pub fn changes_nothing(&self) -> bool {
         self.moveset.is_none() && self.shared.is_empty() && self.row.is_empty()
@@ -800,6 +1087,45 @@ impl Recipe {
             }
         }
         let setting = |name: &str| self.setting.iter().find(|setting| setting.name == name);
+        let mut whens = Vec::new();
+        self.clone().retain_blocks(|kind, when| {
+            whens.extend(when.cloned().map(|when| (kind.to_string(), when)));
+            true
+        });
+        for (kind, when) in whens {
+            if matches!(&when, When::All(list) if list.is_empty()) {
+                return Err(format!("{kind} when = []: list at least one condition, or write true"));
+            }
+            for condition in when.conditions() {
+                let name = &condition.setting;
+                let found = setting(name).ok_or_else(|| format!("{kind} when: no [[setting]] named {name:?}"))?;
+                if condition.is.is_some() {
+                    if !found.is_bool() {
+                        return Err(format!("{kind} when: setting {name} is a number; is goes with a true/false setting"));
+                    }
+                    if !condition.comparisons().is_empty() {
+                        return Err(format!("{kind} when: setting {name}: is does not go with above, at_least, below or at_most"));
+                    }
+                }
+                match condition.comparisons().as_slice() {
+                    [] if !found.is_bool() => {
+                        return Err(format!(
+                            "{kind} when: setting {name} is a number; compare it with above, at_least, below or at_most"
+                        ));
+                    }
+                    [] => {}
+                    [(word, _)] if found.is_bool() => {
+                        return Err(format!("{kind} when: setting {name} is true/false; {word} compares a number setting"));
+                    }
+                    [_] => {}
+                    _ => {
+                        return Err(format!(
+                            "{kind} when: setting {name} takes one of above, at_least, below or at_most; list two conditions for a range"
+                        ));
+                    }
+                }
+            }
+        }
         for set in &self.shared.stage_level {
             let (low, high) = match &set.level {
                 Value::Fixed(level) => (*level, *level),
@@ -817,11 +1143,15 @@ impl Recipe {
                     "shared.stage_level level must stay from 1 to {MAX_STAGE_LEVEL} (row 30 is the game's 9999 sentinel); this one can be {low} to {high}"
                 ));
             }
-            if let Some(Flag::Setting(by)) = &set.keep_higher {
-                let found = setting(&by.setting)
-                    .ok_or_else(|| format!("shared.stage_level keep_higher: no [[setting]] named {:?}", by.setting))?;
-                if !found.is_bool() {
-                    return Err(format!("shared.stage_level keep_higher: setting {} is a number, not true/false", by.setting));
+            if let Some(list) = &set.difficulties {
+                if list.is_empty() {
+                    return Err("shared.stage_level difficulties = []: list at least one of 0 to 3, or leave it out for all four".to_string());
+                }
+                if let Some(bad) = list.iter().find(|d| **d >= DIFFICULTIES as u32) {
+                    return Err(format!("shared.stage_level difficulty {bad} is out of range; difficulties are 0 to 3"));
+                }
+                if list.len() != set.difficulty_set().len() {
+                    return Err("shared.stage_level difficulties lists a column twice".to_string());
                 }
             }
             for (field, select) in [("missions", &set.missions), ("pages", &set.pages)] {
@@ -898,6 +1228,27 @@ impl Recipe {
                 ));
             }
         }
+        for block in &self.shared.script_block {
+            let label = format!("shared.script_block key {}", block.key);
+            check_script_entry(&label, block.entry)?;
+            stage_script::block_from_text(block.parent, block.key, block.flags, &block.conditions, &block.effects)
+                .map_err(|error| format!("{label}: {error}"))?;
+        }
+        for set in &self.shared.script_set {
+            let label = format!("shared.script_set block {} {} {}", set.block, set.record.name(), set.index);
+            check_script_entry(&label, set.entry)?;
+            if !(2..=31).contains(&set.offset) {
+                return Err(format!("{label}: offset {} is out of range; offsets are 2 to 31", set.offset));
+            }
+            if !matches!(set.width, 1 | 2 | 4) {
+                return Err(format!("{label}: width {} must be 1, 2 or 4", set.width));
+            }
+            if set.offset + set.width > stage_script::RECORD_SIZE {
+                return Err(format!("{label}: offset {} with width {} runs past the 32-byte record", set.offset, set.width));
+            }
+            uint_bytes(set.from, set.width).map_err(|error| format!("{label}: from {error}"))?;
+            uint_bytes(set.value, set.width).map_err(|error| format!("{label}: value {error}"))?;
+        }
         for set in &self.shared.cell_set {
             cell_entry_layout(set.entry)?;
             cell_in_row(set.entry, set.row, set.field, set.width)
@@ -972,6 +1323,17 @@ impl Recipe {
         }
         Ok(())
     }
+}
+
+fn check_script_entry(label: &str, entry: usize) -> Result<(), String> {
+    if SCRIPT_ENTRIES.contains(&entry) {
+        return Ok(());
+    }
+    Err(format!(
+        "{label}: entry {entry} is outside {}..{}",
+        SCRIPT_ENTRIES.start(),
+        SCRIPT_ENTRIES.end()
+    ))
 }
 
 fn check_costume_add(add: &CostumeAdd) -> Result<(), String> {

@@ -117,10 +117,13 @@ fn patch(lua: &Lua, path: String) -> mlua::Result<()> {
         for line in read_settings(lua, &mut recipe, Path::new(&path), &mod_id, &args, env)? {
             log::write_global(format!("settings mod={mod_id} recipe={id}: {line}"));
         }
-        if recipe.changes_nothing() {
-            log::write_global(format!("moveset edits skipped mod={mod_id} recipe={id}: nothing left to apply"));
-            return Ok(());
+        for line in recipe.switch_off() {
+            log::write_global(format!("settings mod={mod_id} recipe={id}: {line}"));
         }
+    }
+    if recipe.changes_nothing() {
+        log::write_global(format!("moveset edits skipped mod={mod_id} recipe={id}: nothing left to apply"));
+        return Ok(());
     }
     let queued = state::with_mut(|state| state.queue_recipe(recipe))
         .ok_or_else(|| mlua::Error::external("moveset_patcher state is not initialized"))?;
@@ -443,6 +446,159 @@ level = { setting = "level" }
         assert!(lines.iter().any(|line| line.contains("level = 31 is not a whole number from 1 to 30")), "{lines:?}");
         assert!(recipe.changes_nothing());
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    const SWITCH_RECIPE: &str = r#"
+[mod]
+id = "levels"
+name = "Levels"
+creator = "test"
+
+[[setting]]
+name = "special_training"
+default = false
+
+[[shared.stage_level]]
+missions = [1]
+level = 5
+
+[[shared.stage_level]]
+missions = [204]
+level = 9
+when = { setting = "special_training" }
+"#;
+
+    fn switched_at_load(test: &str, file: Option<&str>, args: &[String]) -> (Recipe, Vec<String>) {
+        let (lua, root) = settings_lua(test);
+        if let Some(text) = file {
+            std::fs::write(root.join(SETTINGS_FILE), text).expect("write");
+        }
+        let mut recipe = Recipe::parse(SWITCH_RECIPE).expect("recipe");
+        read_settings(&lua, &mut recipe, Path::new("edits.toml"), "levels", args, |_| None).expect("settings");
+        let lines = recipe.switch_off();
+        let _ = std::fs::remove_dir_all(&root);
+        (recipe, lines)
+    }
+
+    #[test]
+    fn when_switches_a_block_off_by_default_and_on_from_settings_or_launch_options() {
+        let (recipe, lines) = switched_at_load("when-default", None, &[]);
+        assert_eq!(recipe.shared.stage_level.len(), 1);
+        assert_eq!(lines, vec!["shared.stage_level block switched off: when setting special_training is false".to_string()]);
+
+        let (recipe, lines) = switched_at_load("when-file", Some("special_training = true\n"), &[]);
+        assert_eq!(recipe.shared.stage_level.len(), 2);
+        assert!(lines.is_empty(), "{lines:?}");
+
+        let (recipe, lines) =
+            switched_at_load("when-launch", Some("special_training = false\n"), &["special_training=true".to_string()]);
+        assert_eq!(recipe.shared.stage_level.len(), 2);
+        assert!(lines.is_empty(), "{lines:?}");
+    }
+
+    const COMPARE_RECIPE: &str = r#"
+[mod]
+id = "levels"
+name = "Levels"
+creator = "test"
+
+[[setting]]
+name = "level"
+default = 20
+min = 1
+max = 30
+
+[[setting]]
+name = "special_training"
+default = false
+
+[[shared.stage_level]]
+missions = [1]
+level = 5
+
+[[shared.stage_level]]
+missions = [204]
+level = 9
+when = [{ setting = "level", above = 12 }, { setting = "special_training" }]
+"#;
+
+    #[test]
+    fn a_list_when_with_a_comparison_switches_at_load_from_settings_and_launch_options() {
+        let run = |test: &str, file: &str, args: &[String]| {
+            let (lua, root) = settings_lua(test);
+            std::fs::write(root.join(SETTINGS_FILE), file).expect("write");
+            let mut recipe = Recipe::parse(COMPARE_RECIPE).expect("recipe");
+            read_settings(&lua, &mut recipe, Path::new("edits.toml"), "levels", args, |_| None).expect("settings");
+            let lines = recipe.switch_off();
+            let _ = std::fs::remove_dir_all(&root);
+            (recipe.shared.stage_level.len(), lines)
+        };
+        let (count, lines) = run("compare-off", "special_training = true\nlevel = 12\n", &[]);
+        assert_eq!(count, 1);
+        assert_eq!(lines, vec!["shared.stage_level block switched off: when setting level = 12 is not above 12".to_string()]);
+        let (count, lines) = run("compare-on", "special_training = true\nlevel = 13\n", &[]);
+        assert_eq!((count, lines.len()), (2, 0), "{lines:?}");
+        let (count, lines) = run("compare-launch", "special_training = true\nlevel = 5\n", &["levels.level=30".to_string()]);
+        assert_eq!((count, lines.len()), (2, 0), "{lines:?}");
+        let (count, _) = run("compare-bool", "level = 30\n", &[]);
+        assert_eq!(count, 1);
+    }
+
+    const IS_RECIPE: &str = r#"
+[mod]
+id = "levels"
+name = "Levels"
+creator = "test"
+
+[[setting]]
+name = "level"
+default = 20
+min = 1
+max = 30
+
+[[setting]]
+name = "toggle"
+default = true
+
+[[shared.stage_level]]
+missions = [1]
+difficulties = [2, 3]
+level = { setting = "level" }
+when = { setting = "level", above = 12 }
+
+[[shared.stage_level]]
+missions = [1]
+difficulties = [2, 3]
+level = { setting = "level" }
+when = [{ setting = "toggle", is = false }, { setting = "level", at_most = 12 }]
+"#;
+
+    #[test]
+    fn an_is_false_when_and_difficulties_load_from_settings_and_launch_options() {
+        let run = |test: &str, file: &str, args: &[String]| {
+            let (lua, root) = settings_lua(test);
+            std::fs::write(root.join(SETTINGS_FILE), file).expect("write");
+            let mut recipe = Recipe::parse(IS_RECIPE).expect("recipe");
+            let read = read_settings(&lua, &mut recipe, Path::new("edits.toml"), "levels", args, |_| None).expect("settings");
+            let lines = recipe.switch_off();
+            let _ = std::fs::remove_dir_all(&root);
+            (recipe, read, lines)
+        };
+        let (recipe, _, lines) = run("is-default", "level = 10\n", &[]);
+        assert_eq!(recipe.shared.stage_level.len(), 0);
+        assert_eq!(lines.len(), 2, "{lines:?}");
+        assert!(lines.contains(&"shared.stage_level block switched off: when setting toggle is true".to_string()), "{lines:?}");
+        let (recipe, _, _) = run("is-false", "level = 10\ntoggle = false\n", &[]);
+        assert_eq!(recipe.shared.stage_level.len(), 1);
+        assert_eq!(recipe.shared.stage_level[0].difficulty_set().into_iter().collect::<Vec<_>>(), vec![2, 3]);
+        let (recipe, _, _) = run("is-launch", "level = 10\n", &["levels.toggle=false".to_string()]);
+        assert_eq!(recipe.shared.stage_level.len(), 1);
+        let (recipe, _, _) = run("is-raise", "level = 13\ntoggle = false\n", &[]);
+        assert_eq!(recipe.shared.stage_level.len(), 1);
+        assert!(recipe.shared.stage_level[0].when.as_ref().unwrap().conditions()[0].above == Some(12));
+        let (recipe, read, _) = run("is-bad", "level = 10\ntoggle = 3\n", &[]);
+        assert!(read.iter().any(|line| line.contains("skipped 1 edit block(s) whose when uses a bad setting")), "{read:?}");
+        assert_eq!(recipe.shared.stage_level.len(), 0);
     }
 
     #[test]

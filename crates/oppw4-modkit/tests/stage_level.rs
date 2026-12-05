@@ -157,62 +157,113 @@ fn a_stage_level_built_into_a_patch_mod_refuses_a_different_entry_6() {
     assert!(applied.refused[0].1.contains("entry 6 is 0x"), "{:?}", applied.refused);
 }
 
-const KEEP: &str = "[[setting]]\nname = \"keep_higher\"\nlabel = \"Keep higher\"\ndefault = false\n\n";
+const KEEP: &str = "[[setting]]\nname = \"toggle\"\nlabel = \"Toggle\"\ndefault = false\n\n";
 
 fn keep_levels(missions: &str) -> String {
-    format!("{SETTING}{KEEP}[[shared.stage_level]]\n{missions}\nlevel = {{ setting = \"level\" }}\nkeep_higher = {{ setting = \"keep_higher\" }}\n")
+    format!("{SETTING}{KEEP}[[shared.stage_level]]\n{missions}\nlevel = {{ setting = \"level\" }}\nwhen = {{ setting = \"toggle\", is = false }}\n")
 }
 
 #[test]
 fn a_bool_setting_reads_true_or_false() {
     let mut recipe = recipe(&keep_levels("missions = [1]")).unwrap();
-    assert_eq!(recipe.settings["keep_higher"], 0);
-    assert!(recipe.settings_text().contains("# Keep higher\n# true or false, default false\nkeep_higher = false\n"));
-    assert!(recipe.apply_settings("keep_higher = true\n").is_empty());
-    assert_eq!(recipe.settings["keep_higher"], 1);
+    assert_eq!(recipe.settings["toggle"], 0);
+    assert!(recipe.settings_text().contains("# Toggle\n# true or false, default false\ntoggle = false\n"));
+    assert!(recipe.apply_settings("toggle = true\n").is_empty());
+    assert_eq!(recipe.settings["toggle"], 1);
     let mut bad = self::recipe(&keep_levels("missions = [1]")).unwrap();
-    let problems = bad.apply_settings("keep_higher = 1\n");
+    let problems = bad.apply_settings("toggle = 1\n");
     assert!(problems.iter().any(|line| line.contains("is not true or false")), "{problems:?}");
+    bad.switch_off();
     assert!(bad.shared.stage_level.is_empty());
 }
 
 #[test]
 fn bool_and_number_settings_are_not_mixed() {
-    assert!(recipe(&format!("{KEEP}[[shared.stage_level]]\nmissions = [1]\nlevel = {{ setting = \"keep_higher\" }}\n"))
+    assert!(recipe(&format!("{KEEP}[[shared.stage_level]]\nmissions = [1]\nlevel = {{ setting = \"toggle\" }}\n"))
         .unwrap_err()
         .contains("true/false, not a number"));
-    assert!(recipe(&format!("{SETTING}[[shared.stage_level]]\nmissions = [1]\nlevel = 5\nkeep_higher = {{ setting = \"level\" }}\n"))
-        .unwrap_err()
-        .contains("a number, not true/false"));
     assert!(recipe("[[setting]]\nname = \"k\"\ndefault = true\nmin = 0\nmax = 1\n").unwrap_err().contains("takes no min or max"));
     assert!(recipe("[[setting]]\nname = \"n\"\ndefault = 3\n").unwrap_err().contains("needs min and max"));
 }
 
 #[test]
-fn keep_higher_leaves_rows_above_the_level() {
-    let Some(linkdata) = vanilla("keep_higher_leaves_rows_above_the_level") else {
+fn bad_difficulties_are_refused() {
+    for (list, says) in [
+        ("[]", "difficulties = []"),
+        ("[4]", "difficulty 4 is out of range"),
+        ("[0, 2, 0]", "lists a column twice"),
+    ] {
+        let error = recipe(&format!("{SETTING}[[shared.stage_level]]\nmissions = [1]\nlevel = 5\ndifficulties = {list}\n")).unwrap_err();
+        assert!(error.contains(says), "{list}: {error}");
+    }
+    assert!(recipe(&format!("{SETTING}[[shared.stage_level]]\nmissions = [1]\nlevel = 5\ndifficulties = [-1]\n")).is_err());
+}
+
+fn page_rows(entry: &[u8], page: usize) -> Vec<u16> {
+    let start = oppw4_modkit::tables::quest_page_start(entry).unwrap();
+    let at = start + page * oppw4_modkit::tables::PAGE_RECORD_SIZE + oppw4_modkit::tables::PAGE_LEVELS_AT;
+    (0..4).map(|level| u16::from_le_bytes([entry[at + level * 2], entry[at + level * 2 + 1]])).collect()
+}
+
+#[test]
+fn difficulties_write_only_the_columns_listed_on_missions_and_pages() {
+    let Some(linkdata) = vanilla("difficulties_write_only_the_columns_listed_on_missions_and_pages") else {
         return;
     };
     let base = linkdata.entry(6).unwrap();
-    for keep in [false, true] {
-        let mut recipe = pinned(&linkdata, recipe(&keep_levels("missions = \"all\"\nskip = [0, 36]\npages = \"all\"")).unwrap());
-        assert!(recipe.apply_settings(&format!("level = 20\nkeep_higher = {keep}\n")).is_empty());
-        let applied = apply(&linkdata, &[recipe]);
+    for (list, columns) in [("", vec![0, 1, 2, 3]), ("difficulties = [1, 3]\n", vec![1, 3]), ("difficulties = [0]\n", vec![0])] {
+        let text = format!("{SETTING}[[shared.stage_level]]\nmissions = [1, 204]\npages = [0, 60]\nlevel = 27\n{list}");
+        let applied = apply(&linkdata, &[pinned(&linkdata, recipe(&text).unwrap())]);
         assert!(applied.refused.is_empty(), "{:?}", applied.refused);
         let entry = &applied.entries[&6];
-        for mission in 1..250 {
-            if mission == 36 {
-                continue;
-            }
-            let want: Vec<u16> =
-                mission_rows(&base, mission).iter().map(|&was| if keep && was > 19 { was } else { 19 }).collect();
-            assert_eq!(mission_rows(entry, mission), want, "mission {mission} keep {keep}");
+        let changed: Vec<usize> = (0..entry.len()).filter(|&i| entry[i] != base[i]).collect();
+        for mission in [1, 204] {
+            let was = mission_rows(&base, mission);
+            let want: Vec<u16> = (0..4).map(|d| if columns.contains(&d) { 26 } else { was[d] }).collect();
+            assert_eq!(mission_rows(entry, mission), want, "mission {mission} {list}");
         }
-        assert_eq!(mission_rows(entry, 0), mission_rows(&base, 0));
+        for page in [0, 60] {
+            let was = page_rows(&base, page);
+            let want: Vec<u16> = (0..4).map(|d| if columns.contains(&d) { 26 } else { was[d] }).collect();
+            assert_eq!(page_rows(entry, page), want, "page {page} {list}");
+        }
+        assert!(changed.len() <= 4 * 2 * columns.len(), "{list}: {} bytes changed", changed.len());
     }
 }
 
-const FLAG: &str = "[[setting]]\nname = \"keep_higher\"\ndefault = false\n\n";
+#[test]
+fn raise_and_lower_blocks_by_when_rebuild_a_kept_value_from_settings() {
+    let Some(linkdata) = vanilla("raise_and_lower_blocks_by_when_rebuild_a_kept_value_from_settings") else {
+        return;
+    };
+    let base = linkdata.entry(6).unwrap();
+    let mission = (1..250)
+        .find(|&m| {
+            let rows = mission_rows(&base, m);
+            rows.windows(2).all(|pair| pair[0] == pair[1]) && (1..28).contains(&rows[0])
+        })
+        .expect("a mission with one vanilla row on all four difficulties");
+    let was = mission_rows(&base, mission);
+    let shown = was[0] as i64 + 1;
+    let text = format!(
+        "{SETTING}{KEEP}[[shared.stage_level]]\nmissions = [{mission}]\ndifficulties = [0, 1, 2, 3]\nlevel = {{ setting = \"level\" }}\nwhen = {{ setting = \"level\", above = {shown} }}\n\n\
+[[shared.stage_level]]\nmissions = [{mission}]\nlevel = {{ setting = \"level\" }}\nwhen = [{{ setting = \"toggle\", is = false }}, {{ setting = \"level\", at_most = {shown} }}]\n"
+    );
+    for level in [shown - 1, shown, shown + 1] {
+        for keep in [false, true] {
+            let mut recipe = pinned(&linkdata, recipe(&text).unwrap());
+            assert!(recipe.apply_settings(&format!("level = {level}\ntoggle = {keep}\n")).is_empty());
+            recipe.switch_off();
+            let applied = apply(&linkdata, &[recipe]);
+            assert!(applied.refused.is_empty(), "{:?}", applied.refused);
+            let rows = applied.entries.get(&6).map_or(was.clone(), |entry| mission_rows(entry, mission));
+            let want = if keep && level <= shown { was.clone() } else { vec![(level - 1) as u16; 4] };
+            assert_eq!(rows, want, "level {level} keep {keep}");
+        }
+    }
+}
+
+const FLAG: &str = "[[setting]]\nname = \"toggle\"\ndefault = false\n\n";
 
 fn words(list: &[&str]) -> Vec<String> {
     list.iter().map(|word| word.to_string()).collect()
@@ -223,14 +274,14 @@ fn launch_options_pick_mod_word_then_bare_word_then_environment() {
     let mut recipe = recipe(&format!("{FLAG}{}", levels("missions = [1]"))).unwrap();
     let env = |name: &str| match name {
         "level" => Some("3".to_string()),
-        "keep_higher" => Some("true".to_string()),
+        "toggle" => Some("true".to_string()),
         _ => None,
     };
     let lines = recipe.apply_launch_overrides("levels", &words(&["levels.level=12", "level=25", "-x"]), env);
     assert_eq!(recipe.settings["level"], 12);
-    assert_eq!(recipe.settings["keep_higher"], 1);
+    assert_eq!(recipe.settings["toggle"], 1);
     assert!(lines.contains(&"level=12 from launch options (command line)".to_string()), "{lines:?}");
-    assert!(lines.contains(&"keep_higher=true from launch options (environment)".to_string()), "{lines:?}");
+    assert!(lines.contains(&"toggle=true from launch options (environment)".to_string()), "{lines:?}");
 
     let mut recipe = recipe_levels();
     recipe.apply_launch_overrides("levels", &words(&["level=25", "other.level=2"]), |_| Some("3".into()));
@@ -249,11 +300,60 @@ fn recipe_levels() -> Recipe {
 fn a_bad_launch_value_is_logged_and_the_file_value_kept() {
     let mut recipe = recipe(&format!("{FLAG}{}", levels("missions = [1]"))).unwrap();
     assert!(recipe.apply_settings("level = 7\n").is_empty());
-    let lines = recipe.apply_launch_overrides("levels", &words(&["level=31", "keep_higher=maybe", "nolevel=3"]), |_| None);
+    let lines = recipe.apply_launch_overrides("levels", &words(&["level=31", "toggle=maybe", "nolevel=3"]), |_| None);
     assert_eq!(recipe.settings["level"], 7);
-    assert_eq!(recipe.settings["keep_higher"], 0);
+    assert_eq!(recipe.settings["toggle"], 0);
     assert_eq!(lines.len(), 2, "{lines:?}");
     assert!(lines[0].contains("is not true or false") || lines[1].contains("is not true or false"), "{lines:?}");
     assert!(lines.iter().any(|line| line.contains("level = 31 is not a whole number from 1 to 30")), "{lines:?}");
     assert!(!recipe.changes_nothing());
+}
+
+const TRAINING: &str = "[[setting]]\nname = \"special_training\"\ndefault = false\n\n";
+
+#[test]
+fn a_stage_level_block_applies_by_its_when() {
+    let Some(linkdata) = vanilla("a_stage_level_block_applies_by_its_when") else {
+        return;
+    };
+    let base = linkdata.entry(6).unwrap();
+    let body = |when: &str| {
+        format!(
+            "{SETTING}{TRAINING}[[shared.stage_level]]\nmissions = [1]\nlevel = 5\n\n[[shared.stage_level]]\nmissions = [204]\nlevel = {{ setting = \"level\" }}\nwhen = {when}\n"
+        )
+    };
+    let run = |text: &str, settings: &str| {
+        let mut recipe = pinned(&linkdata, recipe(text).unwrap());
+        assert!(recipe.apply_settings(settings).is_empty());
+        recipe.switch_off();
+        let applied = apply(&linkdata, &[recipe]);
+        assert!(applied.refused.is_empty(), "{:?}", applied.refused);
+        applied.entries[&6].clone()
+    };
+    for (when, settings, on) in [
+        ("true", "", true),
+        ("false", "", false),
+        ("{ setting = \"special_training\" }", "", false),
+        ("{ setting = \"special_training\" }", "special_training = true\n", true),
+    ] {
+        let entry = run(&body(when), settings);
+        assert_eq!(mission_rows(&entry, 1), vec![4; 4], "{when} {settings}");
+        let want = if on { vec![19; 4] } else { mission_rows(&base, 204) };
+        assert_eq!(mission_rows(&entry, 204), want, "{when} {settings}");
+    }
+}
+
+#[test]
+fn a_switched_off_stage_level_mod_leaves_the_other_mods_level() {
+    let Some(linkdata) = vanilla("two_stage_level_mods_do_not_conflict_when_one_is_off") else {
+        return;
+    };
+    let head = |id: &str| format!("[mod]\nid = \"{id}\"\nname = \"{id}\"\ncreator = \"test\"\n\n");
+    let a = pinned(&linkdata, Recipe::parse(&format!("{}[[shared.stage_level]]\nmissions = [1]\nlevel = 5\n", head("a"))).unwrap());
+    let b_text = |when: &str| format!("{}{TRAINING}[[shared.stage_level]]\nmissions = [1]\nlevel = 9\nwhen = {when}\n", head("b"));
+    let mut b = pinned(&linkdata, Recipe::parse(&b_text("{ setting = \"special_training\" }")).unwrap());
+    b.switch_off();
+    let one_off = apply(&linkdata, &[a, b]);
+    assert!(one_off.refused.is_empty(), "{:?}", one_off.refused);
+    assert_eq!(mission_rows(&one_off.entries[&6], 1), vec![4; 4]);
 }

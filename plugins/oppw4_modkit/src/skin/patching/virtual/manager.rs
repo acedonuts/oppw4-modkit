@@ -2,10 +2,19 @@ use std::io::SeekFrom;
 
 use crate::skin::patching::{VirtualHandle, VirtualHandleTable, VirtualReplacement};
 
+pub(super) const EXTERNAL_FLAGS: u32 = 0x10000;
+
 #[derive(Debug)]
 pub struct VirtualManager {
     replacements: Vec<VirtualReplacement>,
     handles: VirtualHandleTable,
+    served_indexes: Vec<ServedIndex>,
+}
+
+#[derive(Debug, Clone)]
+pub struct ServedIndex {
+    pub archive_name: String,
+    pub bytes: Vec<u8>,
 }
 
 impl VirtualManager {
@@ -13,7 +22,30 @@ impl VirtualManager {
         Self {
             replacements,
             handles: VirtualHandleTable::new(),
+            served_indexes: Vec::new(),
         }
+    }
+
+    pub fn replacements(&self) -> &[VirtualReplacement] {
+        &self.replacements
+    }
+
+    pub fn set_served_indexes(&mut self, served_indexes: Vec<ServedIndex>) {
+        self.served_indexes = served_indexes;
+    }
+
+    pub fn open_served_index(&mut self, path: &str) -> Option<(VirtualHandle, String)> {
+        let file_name = path
+            .rsplit(['/', '\\'])
+            .next()
+            .unwrap_or(path)
+            .to_ascii_lowercase();
+        let served = self.served_indexes.iter().find(|served| {
+            file_name == format!("{}.rdb", served.archive_name.to_ascii_lowercase())
+        })?;
+        let archive_name = served.archive_name.clone();
+        let handle = self.handles.open_bytes(served.bytes.clone());
+        Some((handle, archive_name))
     }
 
     pub fn open_by_hash(
@@ -140,6 +172,7 @@ impl VirtualManager {
             .replacements
             .iter()
             .filter(|replacement| replacement.archive_name.eq_ignore_ascii_case(archive_name))
+            .filter(|replacement| replacement.template_block.is_none())
         {
             if patch_replacement_external_size(replacement, read_offset, buffer) {
                 patched += 1;
@@ -314,7 +347,7 @@ fn patch_replacement_external_flag(
         replacement.rdb_block_offset as u64 + 0x2c,
         read_offset,
         buffer,
-        &0x10000u32.to_le_bytes(),
+        &EXTERNAL_FLAGS.to_le_bytes(),
     )
 }
 
@@ -366,6 +399,7 @@ mod tests {
             rdb_tail_offset: None,
             original_tail: None,
             virtual_prefix: None,
+            template_block: None,
         }
     }
 

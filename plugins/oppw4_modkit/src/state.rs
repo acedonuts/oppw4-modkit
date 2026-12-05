@@ -7,7 +7,7 @@ use std::{
 
 use oppw4_modkit::{build, container::LinkData, recipe::Recipe};
 
-use crate::{constants::LINKDATA_A_NAME, costumes, hex, linkdata, log};
+use crate::{constants::LINKDATA_A_NAME, costumes, effect_bounds, hex, linkdata, log};
 
 pub(crate) const LEGACY_ENTRY_OWNER: &str = "legacy entry file";
 
@@ -95,6 +95,15 @@ impl ProviderState {
         Ok(self.file.as_mut().map(VirtualFile::open))
     }
 
+    /// Builds the served file now; false when no edit is queued and the provider passes the file through.
+    pub(crate) fn prepare(&mut self) -> Result<bool, String> {
+        if self.edits.is_empty() && self.recipes.is_empty() {
+            return Ok(false);
+        }
+        self.ensure_file()?;
+        Ok(true)
+    }
+
     pub(crate) fn read(
         &mut self,
         handle: u64,
@@ -164,6 +173,7 @@ impl ProviderState {
             costumes::set_grants(self.costume_grants.clone());
             linkdata::rebuild_raw_with_edits(base.as_bytes(), &edits)?
         };
+        effect_bounds::on_served(&patched);
         self.file = Some(VirtualFile::new(patched));
         Ok(())
     }
@@ -460,8 +470,8 @@ mod tests {
         let mut state = ProviderState::new(PathBuf::new());
         assert_eq!(state.set_entry_patch(78, vec![1], LEGACY_ENTRY_OWNER), None);
         assert_eq!(
-            state.set_entry_patch(78, vec![2], "kizaru"),
-            Some("moveset entry 78 replaced whole by kizaru over legacy entry file; kizaru is used".to_string())
+            state.set_entry_patch(78, vec![2], "other_mod"),
+            Some("moveset entry 78 replaced whole by other_mod over legacy entry file; other_mod is used".to_string())
         );
         assert_eq!(state.edits.get(&78), Some(&vec![2]));
     }
@@ -469,8 +479,8 @@ mod tests {
     #[test]
     fn whole_entry_registered_twice_by_the_same_mod_does_not_warn() {
         let mut state = ProviderState::new(PathBuf::new());
-        assert_eq!(state.set_entry_patch(78, vec![1], "kizaru"), None);
-        assert_eq!(state.set_entry_patch(78, vec![2], "kizaru"), None);
+        assert_eq!(state.set_entry_patch(78, vec![1], "other_mod"), None);
+        assert_eq!(state.set_entry_patch(78, vec![2], "other_mod"), None);
         assert_eq!(state.set_entry_patch(79, vec![3], "zoro"), None);
         assert_eq!(state.edits.get(&78), Some(&vec![2]));
     }
@@ -526,6 +536,34 @@ mod tests {
         assert_eq!(changed, want, "only the four level bytes of mission 131 may change");
         for level in 0..4 {
             assert_eq!(&new6[at + level * 2..at + level * 2 + 2], &[29, 0]);
+        }
+    }
+
+    #[test]
+    fn stage_level_difficulties_serve_only_columns_1_and_3_of_mission_131() {
+        let Some(path) = vanilla_only("stage_level_difficulties") else {
+            return;
+        };
+        let vanilla = LinkData::open(&path).unwrap();
+        let vanilla6 = vanilla.entry(6).unwrap();
+        let mut recipe = rows_recipe(
+            "levels",
+            "[[setting]]\nname = \"level\"\ndefault = 20\nmin = 1\nmax = 30\n\n[[shared.stage_level]]\nmissions = [131]\ndifficulties = [1, 3]\nlevel = { setting = \"level\" }\n",
+        );
+        recipe.vanilla.insert("6".to_string(), build::entry_crc(&vanilla6));
+        assert!(recipe.apply_settings("level = 30\n").is_empty());
+        let mut state = ProviderState::new(path);
+        state.queue_recipe(recipe);
+        let new6 = served(&mut state).entry(6).unwrap();
+        let at = 0x78 + 131 * 0xdc + 0x5c;
+        let changed: Vec<usize> = (0..new6.len()).filter(|&i| new6[i] != vanilla6[i]).collect();
+        let allowed: Vec<usize> = [1, 3].iter().flat_map(|level| [at + level * 2, at + level * 2 + 1]).collect();
+        assert!(changed.iter().all(|i| allowed.contains(i)), "only columns 1 and 3 of mission 131 may change: {changed:?}");
+        for level in [1, 3] {
+            assert_eq!(&new6[at + level * 2..at + level * 2 + 2], &[29, 0]);
+        }
+        for level in [0, 2] {
+            assert_eq!(&new6[at + level * 2..at + level * 2 + 2], &vanilla6[at + level * 2..at + level * 2 + 2]);
         }
     }
 

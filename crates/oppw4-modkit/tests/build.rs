@@ -1383,3 +1383,70 @@ fn a_row_patch_and_a_shared_edit_of_one_table_apply_together() {
         [format!("later wins: z overrides m in entry 64 at byte 0x{:x}: w20 = 0x2 -> move 0x4c90 word 20 set 5", base + 20 * 4)]
     );
 }
+
+#[test]
+fn a_block_switched_off_by_when_writes_nothing_and_does_not_conflict() {
+    let a = shared_recipe("a", "[[shared.effect_set]]\nskill = 41\nset = { a0 = 999 }\n");
+    let b = shared_recipe("b", "[[shared.effect_set]]\nskill = 41\nset = { a0 = 1000 }\nwhen = false\n");
+    assert!(b.shared.effect_set.is_empty());
+    let built = split(&[a.clone(), b]).unwrap();
+    let alone = split(&[a]).unwrap();
+    assert_eq!(file(&built, "shared", "entry50.lua"), file(&alone, "shared", "entry50.lua"));
+}
+
+#[test]
+fn a_patch_build_checks_when_blocks_at_their_defaults_and_all_on() {
+    let patch = |recipes: &[Recipe]| {
+        build(&archive(), recipes, &BuildConfig { layout: Layout::Patch, shared_id: "shared".to_string() })
+    };
+    let setting = "[[setting]]\nname = \"on\"\ndefault = false\n\n";
+    let a = shared_recipe("a", "[[shared.effect_set]]\nskill = 41\nset = { a0 = 999 }\n");
+    let b = shared_recipe(
+        "b",
+        &format!("{setting}[[shared.effect_set]]\nskill = 41\nset = {{ a0 = 1000 }}\nwhen = {{ setting = \"on\" }}\n"),
+    );
+    let warned = patch(&[a.clone(), b]).unwrap();
+    let warnings: Vec<&String> = warned.report.iter().filter(|line| line.starts_with("warning:")).collect();
+    assert_eq!(warnings.len(), 1, "{:?}", warned.report);
+    assert!(
+        warnings[0].starts_with("warning: with every when setting on: conflict in entry 50")
+            && warnings[0].contains("settings involved: b.on;"),
+        "{}",
+        warnings[0]
+    );
+    let edits = String::from_utf8(file(&warned, "b", "edits.toml").to_vec()).unwrap();
+    assert!(edits.contains("\n50 = 0x"), "{edits}");
+    let c = shared_recipe("c", &format!("{setting}[[shared.effect_set]]\nskill = 42\nset = {{ a0 = 5 }}\nwhen = {{ setting = \"on\" }}\n"));
+    let built = patch(&[a, c]).unwrap();
+    let edits = String::from_utf8(file(&built, "c", "edits.toml").to_vec()).unwrap();
+    assert!(edits.contains("when = { setting = \"on\" }") && edits.contains("\n50 = 0x"), "{edits}");
+}
+
+#[test]
+fn either_or_when_blocks_build_and_are_refused_only_when_both_are_on_at_load() {
+    let either = shared_recipe(
+        "either",
+        "[[setting]]\nname = \"alt_a\"\ndefault = false\n\n[[setting]]\nname = \"alt_b\"\ndefault = false\n\n\
+         [[shared.effect_set]]\nskill = 41\nset = { a0 = 999 }\nwhen = { setting = \"alt_a\" }\n\n\
+         [[shared.effect_set]]\nskill = 41\nset = { a0 = 1000 }\nwhen = { setting = \"alt_b\" }\n",
+    );
+    let built = build(&archive(), &[either], &BuildConfig { layout: Layout::Patch, shared_id: "shared".to_string() })
+        .unwrap();
+    let warning = built.report.iter().find(|line| line.starts_with("warning:")).expect("a conflict warning");
+    assert!(warning.contains("alt_a") && warning.contains("alt_b"), "{warning}");
+    let edits = String::from_utf8(file(&built, "either", "edits.toml").to_vec()).unwrap();
+    let load = |settings: &str| {
+        let mut recipe = Recipe::parse(&edits).unwrap();
+        assert!(recipe.apply_settings(settings).is_empty());
+        recipe.switch_off();
+        oppw4_modkit::build::apply(&archive(), &[recipe])
+    };
+    let a = load("alt_a = true\n");
+    assert_eq!(a.applied, ["either"], "{:?}", a.refused);
+    let b = load("alt_b = true\n");
+    assert_eq!(b.applied, ["either"], "{:?}", b.refused);
+    assert_ne!(a.entries[&50], b.entries[&50]);
+    let both = load("alt_a = true\nalt_b = true\n");
+    assert!(both.applied.is_empty(), "{:?}", both.applied);
+    assert_eq!(both.refused.len(), 1, "{:?}", both.refused);
+}

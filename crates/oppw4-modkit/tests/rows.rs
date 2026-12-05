@@ -43,6 +43,8 @@ fn archive() -> LinkData {
     payloads[64] = table(24, &[&[0x100, 15], &[0x200, 50], &[0x300, 80]]);
     payloads[67] = table(4, &[&[1, 10], &[1, 20], &[2, 10]]);
     payloads[3360] = table(16, &[&[0xffff, 0, 0x3f80_0000], &[0x1ffff, 0, 0x3f80_0000]]);
+    payloads[278] = table(24, &[&[0, 0xc, 0x80], &[0, 0xc, 0x100]]);
+    payloads[569] = table(24, &[&[0, 0xc, 1], &[0x4000_0000, 0xd, 0x1f], &[0x4000_0000, 0xd, 3]]);
     let table_end = 0x10 + payloads.len() * 0x10;
     let mut bytes = vec![0u8; table_end.next_multiple_of(0x100)];
     bytes[0..4].copy_from_slice(&LINKDATA_MAGIC.to_le_bytes());
@@ -342,9 +344,9 @@ set = { w1 = 4 }
 
 #[test]
 fn unsupported_tables_and_ops_are_refused() {
-    let name = "[[row]]\ntable = 32\nop = \"replace\"\nkey = { w0 = 1 }\nwas = { w1 = 0 }\nset = { w1 = 1 }\n";
+    let name = "[[row]]\ntable = 31\nop = \"replace\"\nkey = { w0 = 1 }\nwas = { w1 = 0 }\nset = { w1 = 1 }\n";
     let applied = apply(&archive(), &[rows_mod("a", name)]);
-    assert!(applied.refused[0].1.starts_with("table 32 takes no row patches"));
+    assert!(applied.refused[0].1.starts_with("table 31 takes no row patches"));
     let add0 = "[[row]]\ntable = 0\nop = \"add\"\nkey = { w0 = 8 }\nrow = [8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]\n";
     let applied = apply(&archive(), &[rows_mod("a", add0)]);
     assert_eq!(
@@ -433,4 +435,65 @@ fn the_log_lists_written_refused_and_overridden_edits_per_mod() {
             "c: summary written=0 refused=1 overridden=0 entries=none",
         ]
     );
+}
+
+const TYPE_ROWS_COPY: &str = r#"[[row]]
+table = 278
+op = "add"
+key = { row = 2 }
+copy_of = { table = 569, key = { row = 1 } }
+
+[[row]]
+table = 278
+op = "add"
+key = { row = 3 }
+copy_of = { table = 569, key = { row = 2 } }
+set = { w19 = 10 }
+"#;
+
+#[test]
+fn type_rows_take_copied_rows_appended_in_order() {
+    let linkdata = archive();
+    let applied = apply(&linkdata, &[rows_mod("a", TYPE_ROWS_COPY)]);
+    assert!(applied.refused.is_empty(), "{:?}", applied.refused);
+    let target = &applied.entries[&278];
+    let roger = linkdata.entry(569).unwrap();
+    let vanilla = linkdata.entry(278).unwrap();
+    assert_eq!(count(target), 4);
+    assert_eq!(&target[16..16 + 2 * 96], &vanilla[16..16 + 2 * 96]);
+    assert_eq!(row(target, 16, 96, 2), row(&roger, 16, 96, 1));
+    let mut changed = row(&roger, 16, 96, 2);
+    changed[19] = 10;
+    assert_eq!(row(target, 16, 96, 3), changed);
+    assert!(!applied.entries.contains_key(&569));
+}
+
+#[test]
+fn type_row_adds_out_of_order_or_mixed_are_refused() {
+    let linkdata = archive();
+    let reason = |body: &str| {
+        let applied = apply(&linkdata, &[rows_mod("a", body)]);
+        applied.refused.first().map(|(_, reason)| reason.clone()).unwrap_or_default()
+    };
+    let gap = "[[row]]\ntable = 278\nop = \"add\"\nkey = { row = 3 }\ncopy_of = { table = 569, key = { row = 1 } }\n";
+    assert!(reason(gap).contains("rows are appended at row = 2 in order with no gap; this mod adds row = 3"), "{}", reason(gap));
+    let inside = "[[row]]\ntable = 278\nop = \"add\"\nkey = { row = 1 }\ncopy_of = { table = 569, key = { row = 1 } }\n";
+    assert!(reason(inside).contains("rows are appended from row = 2"), "{}", reason(inside));
+    let both = format!("[[row]]\ntable = 278\nop = \"add\"\nkey = {{ row = 2 }}\ncopy_of = {{ table = 569, key = {{ row = 1 }} }}\nrow = [{}]\n", vec!["0"; 24].join(", "));
+    assert!(reason(&both).contains("add takes row or copy_of, not both"), "{}", reason(&both));
+    let set_alone = format!("[[row]]\ntable = 278\nop = \"add\"\nkey = {{ row = 2 }}\nrow = [{}]\nset = {{ w1 = 1 }}\n", vec!["0"; 24].join(", "));
+    assert!(reason(&set_alone).contains("an add's set is applied to a copy_of row only"), "{}", reason(&set_alone));
+    let missing = "[[row]]\ntable = 278\nop = \"add\"\nkey = { row = 2 }\ncopy_of = { table = 569, key = { row = 9 } }\n";
+    assert!(reason(missing).contains("table 569 key {row=0x9}: no such row in the base"), "{}", reason(missing));
+}
+
+#[test]
+fn a_patch_build_pins_the_copy_source() {
+    let config = BuildConfig { layout: Layout::Patch, shared_id: "shared".to_string() };
+    let linkdata = archive();
+    let built = build(&linkdata, &[rows_mod("a", TYPE_ROWS_COPY)], &config).unwrap();
+    let edits = built.mods[0].files.iter().find(|(name, _)| name == "edits.toml").unwrap();
+    let text = String::from_utf8(edits.1.clone()).unwrap();
+    assert!(text.contains(&format!("569 = 0x{:08x}", entry_crc(&linkdata.entry(569).unwrap()))), "{text}");
+    assert!(text.contains(&format!("278 = 0x{:08x}", entry_crc(&linkdata.entry(278).unwrap()))), "{text}");
 }

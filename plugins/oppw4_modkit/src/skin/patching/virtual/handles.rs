@@ -36,6 +36,14 @@ impl VirtualHandleTable {
         Ok(handle)
     }
 
+    pub fn open_bytes(&mut self, bytes: Vec<u8>) -> VirtualHandle {
+        let size = bytes.len() as u64;
+        let file = VirtualFile::new(Box::new(std::io::Cursor::new(bytes)), size);
+        let handle = self.allocate_handle();
+        self.files.insert(handle, file);
+        handle
+    }
+
     pub fn read(&mut self, handle: VirtualHandle, buffer: &mut [u8]) -> std::io::Result<usize> {
         self.file_mut(handle)?.read(buffer)
     }

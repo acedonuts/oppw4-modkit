@@ -33,6 +33,8 @@ pub enum Key {
 pub enum AddAt {
     Sorted,
     End,
+    /// Sorted by both key words: an add lands inside its w0 group in w1 order.
+    Key,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -41,6 +43,10 @@ pub enum Block {
     Raw,
     /// A block is `{u32 n, n x {u32 string offset from the block start, u32 length incl. NUL}, names}`.
     Names,
+    /// A part-visibility record (entry 54): `{u32 flags, u32 0x10, u32 names offset, u32}`, at +0x10
+    /// `{u32 n, 3 x u32 0, n x u32 slot}` padded to 16, then a names block with the same n names.
+    /// Replaced whole as raw bytes, or grown by one name with `slot_add`.
+    Slots,
 }
 
 /// One rows table inside a `parts` entry: `count` rows of `row_size` bytes at `start`, addressed by position.
@@ -56,6 +62,8 @@ pub struct Part {
 pub enum Kind {
     Rows,
     /// A count word, that many u32 block offsets, zero padding to `first_block`, then the blocks back to back.
+    /// `first_block` 0 (kind "names" only): the whole payload is one names block, block 0, with no offset table
+    /// and no zero padding after the last name (entry 3364).
     Blocks { first_block: usize, block: Block },
     /// Fixed tables at fixed offsets; bytes no part names are kept as they are.
     Parts(Vec<Part>),
@@ -64,6 +72,8 @@ pub enum Kind {
 #[derive(Clone, Debug)]
 pub struct TableSpec {
     pub entry: usize,
+    /// The first entry of the `[[table]]` block that described this one (`entry` unless the block has `through`).
+    pub first: usize,
     pub name: String,
     pub header: usize,
     pub count: Count,
@@ -82,6 +92,7 @@ impl TableSpec {
             Kind::Rows => "rows",
             Kind::Blocks { block: Block::Raw, .. } => "raw blocks",
             Kind::Blocks { block: Block::Names, .. } => "name blocks",
+            Kind::Blocks { block: Block::Slots, .. } => "slot record blocks",
             Kind::Parts(_) => "parts",
         }
     }
@@ -140,6 +151,7 @@ enum RawKey {
 #[serde(deny_unknown_fields)]
 struct RawTable {
     entry: usize,
+    through: Option<usize>,
     name: String,
     #[serde(default = "rows_kind")]
     kind: String,
@@ -180,10 +192,10 @@ impl RawTable {
         let entry = self.entry;
         match self.kind.as_str() {
             "rows" => {}
-            "blocks" | "parts" => return self.shaped(),
+            "blocks" | "parts" | "names" => return self.shaped(),
             other => {
                 return Err(format!(
-                    "table {entry}: kind {other:?} is not \"rows\", \"blocks\" or \"parts\""
+                    "table {entry}: kind {other:?} is not \"rows\", \"blocks\", \"names\" or \"parts\""
                 ))
             }
         }
@@ -198,8 +210,11 @@ impl RawTable {
         if row_size == 0 || row_size % 4 != 0 {
             return Err(format!("table {entry}: row_size {row_size} is not a positive multiple of 4"));
         }
-        if self.ops.contains(&Op::NameSet) {
-            return Err(format!("table {entry}: name_set is for kind \"blocks\" with block = \"names\""));
+        if self.ops.contains(&Op::SlotAdd) {
+            return Err(format!("table {entry}: slot_add is for kind \"blocks\" with block = \"slots\""));
+        }
+        if self.ops.contains(&Op::NameSet) || self.ops.contains(&Op::NameAdd) {
+            return Err(format!("table {entry}: name_set and name_add are for kind \"blocks\" with block = \"names\""));
         }
         let count = match raw_count {
             RawCount::Name(name) if name == "word0" => Count::Word0,
@@ -237,8 +252,9 @@ impl RawTable {
         let add_at = match self.add_at.as_deref() {
             None | Some("sorted") => AddAt::Sorted,
             Some("end") => AddAt::End,
+            Some("key") => AddAt::Key,
             Some(other) => {
-                return Err(format!("table {entry}: add_at {other:?} is not \"sorted\" or \"end\""))
+                return Err(format!("table {entry}: add_at {other:?} is not \"sorted\", \"key\" or \"end\""))
             }
         };
         if self.ops.is_empty() {
@@ -249,6 +265,7 @@ impl RawTable {
         }
         let spec = TableSpec {
             entry,
+            first: entry,
             name: self.name,
             header,
             count,
@@ -283,7 +300,15 @@ impl RawTable {
                 "table {entry}: header, count, start, row_size, key, w0_is_row and add_at belong to kind \"rows\", not {kind_text:?}"
             ));
         }
-        let (kind, ops) = if kind_text == "blocks" {
+        let (kind, ops) = if kind_text == "names" {
+            if !self.part.is_empty() || self.first_block.is_some() || self.block.is_some() {
+                return Err(format!("table {entry}: kind \"names\" takes no first_block, block or part"));
+            }
+            if self.ops.is_empty() || !self.ops.iter().all(|op| matches!(op, Op::NameSet | Op::NameAdd)) {
+                return Err(format!("table {entry}: a names table of this kind takes ops = [\"name_set\"], [\"name_add\"] or both"));
+            }
+            (Kind::Blocks { first_block: 0, block: Block::Names }, self.ops.clone())
+        } else if kind_text == "blocks" {
             if !self.part.is_empty() {
                 return Err(format!("table {entry}: part belongs to kind \"parts\""));
             }
@@ -291,13 +316,40 @@ impl RawTable {
             let (block, op) = match self.block.as_deref() {
                 Some("raw") => (Block::Raw, Op::Replace),
                 Some("names") => (Block::Names, Op::NameSet),
-                Some(other) => return Err(format!("table {entry}: block {other:?} is not \"raw\" or \"names\"")),
-                None => return Err(format!("table {entry}: kind \"blocks\" needs block = \"raw\" or \"names\"")),
+                Some("slots") => (Block::Slots, Op::SlotAdd),
+                Some(other) => return Err(format!("table {entry}: block {other:?} is not \"raw\", \"names\" or \"slots\"")),
+                None => return Err(format!("table {entry}: kind \"blocks\" needs block = \"raw\", \"names\" or \"slots\"")),
             };
+            if block == Block::Slots {
+                if first_block < 4 || first_block % 4 != 0 {
+                    return Err(format!("table {entry}: first_block {first_block} is not a multiple of 4 past the count word"));
+                }
+                if self.ops != [Op::Replace, Op::SlotAdd] {
+                    return Err(format!("table {entry}: a blocks table of block \"slots\" takes ops = [\"replace\", \"slot_add\"]"));
+                }
+                return Ok(TableSpec {
+                    entry,
+                    first: entry,
+                    name: self.name,
+                    header: 0,
+                    count: Count::Fixed(0),
+                    start: 0,
+                    row_size: 0,
+                    key: Key::Row,
+                    w0_is_row: false,
+                    ops: self.ops,
+                    add_at: AddAt::End,
+                    kind: Kind::Blocks { first_block, block },
+                });
+            }
             if first_block < 4 || first_block % 4 != 0 {
                 return Err(format!("table {entry}: first_block {first_block} is not a multiple of 4 past the count word"));
             }
-            (Kind::Blocks { first_block, block }, vec![op])
+            if block == Block::Names && !self.ops.is_empty() && self.ops.iter().all(|op| matches!(op, Op::NameSet | Op::NameAdd)) {
+                (Kind::Blocks { first_block, block }, self.ops.clone())
+            } else {
+                (Kind::Blocks { first_block, block }, vec![op])
+            }
         } else {
             if self.first_block.is_some() || self.block.is_some() {
                 return Err(format!("table {entry}: first_block and block belong to kind \"blocks\""));
@@ -327,11 +379,12 @@ impl RawTable {
             (Kind::Parts(parts), vec![Op::Replace])
         };
         if self.ops != ops {
-            let wanted = if ops == [Op::NameSet] { "[\"name_set\"]" } else { "[\"replace\"]" };
+            let wanted = if ops == [Op::NameSet] { "[\"name_set\"], [\"name_add\"] or both" } else { "[\"replace\"]" };
             return Err(format!("table {entry}: a {kind_text} table of this kind takes ops = {wanted}"));
         }
         Ok(TableSpec {
             entry,
+            first: entry,
             name: self.name,
             header: 0,
             count: Count::Fixed(0),
@@ -351,11 +404,21 @@ pub fn parse(text: &str) -> Result<Vec<TableSpec>, String> {
     let file: File = toml::from_str(text).map_err(|error| format!("tables.toml: {error}"))?;
     let mut specs = Vec::new();
     for raw in file.table {
+        let (entry, through) = (raw.entry, raw.through);
         let spec = raw.spec()?;
-        if specs.iter().any(|other: &TableSpec| other.entry == spec.entry) {
-            return Err(format!("table {}: described twice", spec.entry));
+        let last = match through {
+            Some(last) if last <= entry => {
+                return Err(format!("table {entry}: through = {last} is not after entry"))
+            }
+            Some(last) => last,
+            None => entry,
+        };
+        for each in entry..=last {
+            if specs.iter().any(|other: &TableSpec| other.entry == each) {
+                return Err(format!("table {each}: described twice"));
+            }
+            specs.push(TableSpec { entry: each, ..spec.clone() });
         }
-        specs.push(spec);
     }
     specs.sort_by_key(|spec| spec.entry);
     Ok(specs)
@@ -377,9 +440,21 @@ pub fn entries() -> &'static [usize] {
     ENTRIES.get_or_init(|| specs().iter().map(|spec| spec.entry).collect())
 }
 
-/// The entries as text, for refusal messages.
+/// The entries as text, for refusal messages; a `through` block shows as `first-last`.
 pub fn entries_text() -> String {
-    entries().iter().map(usize::to_string).collect::<Vec<_>>().join(", ")
+    let mut parts: Vec<String> = Vec::new();
+    let mut last_first = None;
+    for spec in specs() {
+        if spec.first != spec.entry && last_first == Some(spec.first) {
+            let part = parts.last_mut().unwrap();
+            let start = part.split('-').next().unwrap().to_string();
+            *part = format!("{start}-{}", spec.entry);
+        } else {
+            parts.push(spec.entry.to_string());
+        }
+        last_first = Some(spec.first);
+    }
+    parts.join(", ")
 }
 
 #[cfg(test)]
@@ -395,9 +470,15 @@ mod tests {
         let entries = entries();
         assert!(entries.windows(2).all(|pair| pair[0] < pair[1]), "entries not sorted and unique: {entries:?}");
         assert!(!entries.is_empty(), "tables.toml lists no entries");
-        for entry in entries {
-            let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/tables").join(format!("{entry}.toml"));
-            assert!(fixture.exists(), "entry {entry} is in tables.toml but has no fixture tests/tables/{entry}.toml");
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/tables");
+        let mut firsts: Vec<usize> = specs().iter().map(|spec| spec.first).collect();
+        firsts.dedup();
+        for first in firsts {
+            let block: Vec<usize> = specs().iter().filter(|spec| spec.first == first).map(|spec| spec.entry).collect();
+            assert!(
+                block.iter().any(|entry| dir.join(format!("{entry}.toml")).exists()),
+                "the tables.toml block at entry {first} has no fixture tests/tables/<entry>.toml for any of its entries"
+            );
         }
     }
 
@@ -411,7 +492,7 @@ mod tests {
         assert!(error.contains("takes ops = [\"replace\"]"), "{error}");
         let error = one("entry = 1\nname = \"x\"\nheader = 0\ncount = \"to_end\"\nrow_size = 4\nkey = [\"row\"]\nops = [\"name_set\"]\n")
             .unwrap_err();
-        assert!(error.contains("name_set is for kind \"blocks\""), "{error}");
+        assert!(error.contains("name_add are for kind \"blocks\""), "{error}");
     }
 
     #[test]
@@ -439,5 +520,20 @@ mod tests {
         assert!(error.contains("key [\"w2\"]"), "{error}");
         let error = one("entry = 1\nname = \"x\"\nheader = 16\ncount = \"rows\"\nrow_size = 16\nkey = [\"w0\"]\nops = [\"replace\"]\n").unwrap_err();
         assert!(error.contains("count \"rows\""), "{error}");
+    }
+
+    #[test]
+    fn through_describes_a_run_of_entries() {
+        let specs = parse("[[table]]\nentry = 10\nthrough = 12\nname = \"x\"\nheader = 16\ncount = \"word0\"\nrow_size = 16\nkey = [\"row\"]\nops = [\"replace\"]\n").unwrap();
+        let entries: Vec<(usize, usize)> = specs.iter().map(|spec| (spec.entry, spec.first)).collect();
+        assert_eq!(entries, vec![(10, 10), (11, 10), (12, 10)]);
+        let error = parse("[[table]]\nentry = 10\nthrough = 10\nname = \"x\"\nheader = 16\ncount = \"word0\"\nrow_size = 16\nkey = [\"row\"]\nops = [\"replace\"]\n").unwrap_err();
+        assert!(error.contains("through = 10 is not after entry"), "{error}");
+    }
+
+    #[test]
+    fn the_type_rows_family_shows_as_one_range() {
+        assert!(entries_text().contains("268-640"), "{}", entries_text());
+        assert_eq!(spec(278).unwrap().first, 268);
     }
 }

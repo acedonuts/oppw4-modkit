@@ -1,0 +1,22 @@
+expect_sha256 = "2a017c69793eeb9d53837de176f81e6263f5f881d1adfdb740d2a064089eb12c"
+
+[mod]
+id = "table_3359"
+name = "Table 3359 fixture"
+creator = "tables test"
+
+[vanilla]
+3359 = 0xa5d8f8a9
+
+[[row]]
+table = 3359
+op = "replace"
+key = { row = 0 }
+was = { w3 = 0x0 }
+set = { w3 = 0x1 }
+
+[[row]]
+table = 3359
+op = "add"
+key = { row = 2334 }
+row = [0x91e, 0x97485e9b, 0x18c041, 0x0]

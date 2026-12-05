@@ -295,7 +295,7 @@ checksum = "9f7c3e4beb33f85d45ae3e3a1792185706c8e16d043238c593331cc7cd313b50"
 
 [[package]]
 name = "oppw4-modkit"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "flate2",
  "serde",
@@ -303,8 +303,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "oppw4-modkit-cli"
+version = "0.6.0"
+dependencies = [
+ "flate2",
+ "oppw4-modkit",
+ "serde",
+ "toml",
+]
+
+[[package]]
 name = "oppw4-modkit-plugin"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "asm",
  "flate2",
@@ -315,6 +325,7 @@ dependencies = [
  "rdb",
  "serde",
  "serde_json",
+ "toml",
  "zip",
 ]
 

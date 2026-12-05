@@ -126,7 +126,7 @@ extern "system" {
     fn VirtualAlloc(address: *mut c_void, size: usize, allocation_type: u32, protect: u32) -> *mut c_void;
 }
 
-unsafe fn allocate_near(hint: usize, len: usize) -> Option<usize> {
+pub(crate) unsafe fn allocate_near(hint: usize, len: usize) -> Option<usize> {
     let center = hint & !(GRANULARITY - 1);
     let mut distance = GRANULARITY;
     while distance <= SEARCH_RANGE {

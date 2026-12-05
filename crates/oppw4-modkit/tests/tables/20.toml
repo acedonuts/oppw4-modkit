@@ -1,0 +1,23 @@
+expect_sha256 = "0ed9733e0b70fe93ccba0c8104240973d8bc1dd691e2cbc98b011725cd6ba3bb"
+
+[mod]
+id = "table_20"
+name = "Table 20 fixture"
+creator = "tables test"
+
+[vanilla]
+20 = 0x89c28ea6
+
+[[row]]
+table = 20
+op = "replace"
+key = { part = "missions", row = 40 }
+was = { w0 = 1250 }
+set = { w0 = 1251 }
+
+[[row]]
+table = 20
+op = "replace"
+key = { part = "keyed", row = 0 }
+was = { w1 = 0xfa0 }
+set = { w1 = 211 }

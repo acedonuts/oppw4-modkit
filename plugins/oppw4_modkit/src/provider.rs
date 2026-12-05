@@ -223,6 +223,7 @@ mod tests {
                     rdb_tail_offset: None,
                     original_tail: None,
                     virtual_prefix: None,
+                    template_block: None,
                 }
             })
             .collect();

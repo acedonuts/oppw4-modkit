@@ -34,6 +34,11 @@ pub(crate) enum Slot {
     Word { part: usize, row: usize, word: usize },
     Block(usize),
     Name { block: usize, index: usize },
+    /// A name appended to a names block as name `index`; adds apply in index order.
+    NameAdd { block: usize, index: usize },
+    /// A name appended to a slot record at slot `index`; ordered after `Block`, so a whole-block
+    /// replace applies first.
+    SlotAdd { block: usize, index: u32 },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -61,10 +66,12 @@ pub(crate) fn describe(spec: &TableSpec, slot: &Slot) -> String {
         (Slot::Word { part, row, word }, _) => format!("part {part} row {row} w{word}"),
         (Slot::Block(block), _) => format!("key {{block={block}}}"),
         (Slot::Name { block, index }, _) => format!("key {{block={block}}} name {index}"),
+        (Slot::NameAdd { block, index }, _) => format!("key {{block={block}}} added name {index}"),
+        (Slot::SlotAdd { block, index }, _) => format!("key {{block={block}}} slot {index}"),
     }
 }
 
-fn encode_names(names: &[Vec<u8>]) -> Vec<u8> {
+fn encode_names(names: &[Vec<u8>], pad: bool) -> Vec<u8> {
     let mut out = (names.len() as u32).to_le_bytes().to_vec();
     let mut at = 4 + 8 * names.len();
     for name in names {
@@ -76,11 +83,13 @@ fn encode_names(names: &[Vec<u8>]) -> Vec<u8> {
         out.extend_from_slice(name);
         out.push(0);
     }
-    out.resize(out.len().next_multiple_of(16), 0);
+    if pad {
+        out.resize(out.len().next_multiple_of(16), 0);
+    }
     out
 }
 
-fn decode_names(table: usize, block: usize, bytes: &[u8]) -> Result<Vec<Vec<u8>>, String> {
+fn decode_names(table: usize, block: usize, bytes: &[u8], pad: bool) -> Result<Vec<Vec<u8>>, String> {
     let bad = |what: String| {
         format!("table {table} block {block}: {what}; layout differs from {{u32 n, n x {{offset from the block start, length incl. NUL}}, names back to back, zero padding to 16}}")
     };
@@ -105,10 +114,87 @@ fn decode_names(table: usize, block: usize, bytes: &[u8]) -> Result<Vec<Vec<u8>>
         }
     }
     let padding = &bytes[at..];
-    if padding.len() != at.next_multiple_of(16) - at || padding.iter().any(|&byte| byte != 0) {
+    let want = if pad { at.next_multiple_of(16) - at } else { 0 };
+    if padding.len() != want || padding.iter().any(|&byte| byte != 0) {
         return Err(bad(format!("{} bytes after the last name", padding.len())));
     }
     Ok(names)
+}
+
+/// The game keeps a slot mask in 64 bits.
+pub(crate) const MAX_SLOTS: u32 = 64;
+
+/// One entry-54 part-visibility record: name `i` is drawn when bit `slots[i]` of the slot mask is set.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct SlotRecord {
+    pub(crate) flags: u32,
+    pub(crate) word3: u32,
+    pub(crate) slots: Vec<u32>,
+    pub(crate) names: Vec<Vec<u8>>,
+}
+
+impl SlotRecord {
+    pub(crate) fn decode(table: usize, block: usize, bytes: &[u8]) -> Result<Self, String> {
+        let bad = |what: String| {
+            format!("table {table} block {block}: {what}; layout differs from {{u32 flags, u32 0x10, u32 names offset, u32}}, {{u32 n, 3 x u32 0, n x u32 slot}} padded to 16, then n names")
+        };
+        let flags = read_u32(bytes, 0)?;
+        let slots_at = read_u32(bytes, 4)? as usize;
+        let names_at = read_u32(bytes, 8)? as usize;
+        let word3 = read_u32(bytes, 12)?;
+        if slots_at != 0x10 {
+            return Err(bad(format!("slot list at 0x{slots_at:x}")));
+        }
+        let n = read_u32(bytes, 0x10)? as usize;
+        if (0x14..0x20).step_by(4).any(|at| read_u32(bytes, at).ok() != Some(0)) {
+            return Err(bad("the three words after the slot count are not zero".into()));
+        }
+        let end = n.checked_mul(4).and_then(|size| size.checked_add(0x20)).filter(|&end| end <= bytes.len());
+        let Some(end) = end else {
+            return Err(bad(format!("{n} slots do not fit")));
+        };
+        if names_at != end.next_multiple_of(16) || names_at > bytes.len() || bytes[end..names_at].iter().any(|&b| b != 0) {
+            return Err(bad(format!("names at 0x{names_at:x}, slots end at 0x{end:x}")));
+        }
+        let slots = (0..n).map(|i| read_u32(bytes, 0x20 + 4 * i)).collect::<Result<Vec<u32>, String>>()?;
+        let names = decode_names(table, block, &bytes[names_at..], true)?;
+        if names.len() != n {
+            return Err(bad(format!("{n} slots but {} names", names.len())));
+        }
+        Ok(Self { flags, word3, slots, names })
+    }
+
+    pub(crate) fn encode(&self) -> Vec<u8> {
+        let end = 0x20 + 4 * self.slots.len();
+        let names_at = end.next_multiple_of(16);
+        let mut out = Vec::with_capacity(names_at + 64);
+        for word in [self.flags, 0x10, names_at as u32, self.word3, self.slots.len() as u32, 0, 0, 0] {
+            out.extend_from_slice(&word.to_le_bytes());
+        }
+        for slot in &self.slots {
+            out.extend_from_slice(&slot.to_le_bytes());
+        }
+        out.resize(names_at, 0);
+        out.extend_from_slice(&encode_names(&self.names, true));
+        out
+    }
+
+    pub(crate) fn free_slot(&self) -> Option<u32> {
+        (0..MAX_SLOTS).find(|slot| !self.slots.contains(slot))
+    }
+
+    pub(crate) fn check_slot(&self, table: usize, block: usize, index: u32) -> Result<(), String> {
+        if index >= MAX_SLOTS {
+            return Err(format!("table {table} key {{block={block}}}: slot {index} is past the {MAX_SLOTS}-bit mask"));
+        }
+        if self.slots.contains(&index) {
+            return Err(format!("table {table} key {{block={block}}}: slot {index} is already used by the record"));
+        }
+        if self.slots.len() as u32 >= MAX_SLOTS {
+            return Err(format!("table {table} key {{block={block}}}: the record already has {MAX_SLOTS} slots"));
+        }
+        Ok(())
+    }
 }
 
 impl Shape {
@@ -116,6 +202,10 @@ impl Shape {
         let table = spec.entry;
         match &spec.kind {
             Kind::Rows => Err(format!("table {table} is a rows table")),
+            Kind::Blocks { first_block: 0, .. } => {
+                let names = decode_names(table, 0, bytes, false)?;
+                Ok(Shape::Blocks { spec, first_block: 0, blocks: vec![BlockData::Names(names)] })
+            }
             Kind::Blocks { first_block, block } => {
                 let first_block = *first_block;
                 let count = read_u32(bytes, 0)? as usize;
@@ -148,8 +238,8 @@ impl Shape {
                     .map(|(at, pair)| {
                         let data = &bytes[pair[0]..pair[1]];
                         match block {
-                            Block::Raw => Ok(BlockData::Raw(data.to_vec())),
-                            Block::Names => decode_names(table, at, data).map(BlockData::Names),
+                            Block::Raw | Block::Slots => Ok(BlockData::Raw(data.to_vec())),
+                            Block::Names => decode_names(table, at, data, true).map(BlockData::Names),
                         }
                     })
                     .collect::<Result<Vec<_>, String>>()?;
@@ -169,12 +259,16 @@ impl Shape {
 
     pub(crate) fn to_bytes(&self) -> Vec<u8> {
         match self {
+            Shape::Blocks { first_block: 0, blocks, .. } => match blocks.first() {
+                Some(BlockData::Names(names)) => encode_names(names, false),
+                _ => unreachable!("a names-kind table holds exactly one names block"),
+            },
             Shape::Blocks { first_block, blocks, .. } => {
                 let encoded: Vec<Vec<u8>> = blocks
                     .iter()
                     .map(|block| match block {
                         BlockData::Raw(bytes) => bytes.clone(),
-                        BlockData::Names(names) => encode_names(names),
+                        BlockData::Names(names) => encode_names(names, true),
                     })
                     .collect();
                 let mut out = (encoded.len() as u32).to_le_bytes().to_vec();
@@ -193,6 +287,37 @@ impl Shape {
         }
     }
 
+    pub(crate) fn block_count(&self) -> usize {
+        match self {
+            Shape::Blocks { blocks, .. } => blocks.len(),
+            Shape::Parts { .. } => 0,
+        }
+    }
+
+    /// Block `block` read as an entry-54 slot record.
+    pub(crate) fn slot_record(&self, block: usize) -> Result<SlotRecord, String> {
+        let t = self.spec().entry;
+        match self {
+            Shape::Blocks { blocks, .. } => match blocks.get(block) {
+                Some(BlockData::Raw(bytes)) => SlotRecord::decode(t, block, bytes),
+                Some(BlockData::Names(_)) => Err(format!("table {t} block {block} is a names block, not a slot record")),
+                None => Err(format!("table {t} key {{block={block}}}: the base has {} blocks", blocks.len())),
+            },
+            Shape::Parts { .. } => Err(format!("table {t} is a parts table, not slot records")),
+        }
+    }
+
+    /// How many names block `block` holds, when it is a names block.
+    pub(crate) fn names(&self, block: usize) -> Option<&[Vec<u8>]> {
+        match self {
+            Shape::Blocks { blocks, .. } => match blocks.get(block) {
+                Some(BlockData::Names(names)) => Some(names),
+                _ => None,
+            },
+            Shape::Parts { .. } => None,
+        }
+    }
+
     pub(crate) fn spec(&self) -> &'static TableSpec {
         match self {
             Shape::Blocks { spec, .. } | Shape::Parts { spec, .. } => spec,
@@ -207,6 +332,22 @@ impl Shape {
             (Shape::Blocks { blocks, .. }, Slot::Name { block, index }, Value::Name(name)) => {
                 if let BlockData::Names(names) = &mut blocks[*block] {
                     names[*index] = name.clone();
+                }
+            }
+            (Shape::Blocks { blocks, .. }, Slot::NameAdd { block, index }, Value::Name(name)) => {
+                if let BlockData::Names(names) = &mut blocks[*block] {
+                    if names.len() == *index {
+                        names.push(name.clone());
+                    }
+                }
+            }
+            (Shape::Blocks { blocks, .. }, Slot::SlotAdd { block, index }, Value::Name(name)) => {
+                if let BlockData::Raw(bytes) = &blocks[*block] {
+                    if let Ok(mut record) = SlotRecord::decode(0, *block, bytes) {
+                        record.slots.push(*index);
+                        record.names.push(name.clone());
+                        blocks[*block] = BlockData::Raw(record.encode());
+                    }
                 }
             }
             (Shape::Parts { spec, bytes }, Slot::Word { part, row, word }, Value::Word(value)) => {
@@ -232,8 +373,8 @@ impl Shape {
         if patch.part.is_some() && !names.contains(&"part") {
             return Err(format!("table {t}: key field \"part\" is not one of {}", names.join(", ")));
         }
-        if patch.row.is_some() || patch.was_row.is_some() || !patch.for_entries.is_empty() {
-            return Err(format!("table {t}: row, was_row and for are for rows tables; this is a {} table", spec.kind_name()));
+        if patch.row.is_some() || patch.was_row.is_some() || !patch.for_entries.is_empty() || patch.copy_of.is_some() {
+            return Err(format!("table {t}: row, was_row, for and copy_of are for rows tables; this is a {} table", spec.kind_name()));
         }
         let unused = |field: &str, used: bool| -> Result<(), String> {
             if used {
@@ -276,6 +417,44 @@ impl Shape {
                             return Err(format!("table {t} key {{block={block}}} name {index}: a name holds no NUL"));
                         }
                         Ok(vec![(Slot::Name { block, index }, Value::Name(name.as_bytes().to_vec()))])
+                    }
+                    (Op::NameAdd, BlockData::Names(names)) => {
+                        unused("bytes", patch.bytes.is_some())?;
+                        let (Some(index), Some(name)) = (patch.index, &patch.name) else {
+                            return Err(format!("table {t} key {{block={block}}}: name_add needs index (the new name's number) and name"));
+                        };
+                        let index = index as usize;
+                        if index < names.len() {
+                            return Err(format!(
+                                "table {t} key {{block={block}}}: names are appended from index = {}",
+                                names.len()
+                            ));
+                        }
+                        if name.is_empty() || name.contains('\0') {
+                            return Err(format!("table {t} key {{block={block}}}: name_add name {name:?} is empty or holds a NUL"));
+                        }
+                        Ok(vec![(Slot::NameAdd { block, index }, Value::Name(name.as_bytes().to_vec()))])
+                    }
+                    (Op::SlotAdd, BlockData::Raw(bytes)) => {
+                        unused("bytes", patch.bytes.is_some())?;
+                        let Some(name) = &patch.name else {
+                            return Err(format!("table {t} key {{block={block}}}: slot_add needs name (and optionally index, the slot)"));
+                        };
+                        if name.is_empty() || name.contains('\0') {
+                            return Err(format!("table {t} key {{block={block}}}: slot_add name {name:?} is empty or holds a NUL"));
+                        }
+                        let record = SlotRecord::decode(t, block, bytes)?;
+                        if record.names.iter().any(|have| have == name.as_bytes()) {
+                            return Err(format!("table {t} key {{block={block}}}: the record already has part {name:?}"));
+                        }
+                        let index = match patch.index {
+                            Some(index) => index,
+                            None => record.free_slot().ok_or_else(|| {
+                                format!("table {t} key {{block={block}}}: no free slot below {MAX_SLOTS}")
+                            })?,
+                        };
+                        record.check_slot(t, block, index)?;
+                        Ok(vec![(Slot::SlotAdd { block, index }, Value::Name(name.as_bytes().to_vec()))])
                     }
                     (op, _) => Err(format!("table {t} takes no {}; it is a {} table", op_name(op), spec.kind_name())),
                 }
@@ -339,6 +518,8 @@ pub(crate) fn op_name(op: Op) -> &'static str {
         Op::Add => "add",
         Op::Delete => "delete",
         Op::NameSet => "name_set",
+        Op::NameAdd => "name_add",
+        Op::SlotAdd => "slot_add",
     }
 }
 

@@ -237,4 +237,58 @@ impl MergedEntry {
         self.note_editor(id);
         Ok(())
     }
+
+    /// `[[moveset.delete]]` on the merged copy: removes the matching records this mod can see.
+    pub fn delete(&mut self, id: &str, section: usize, matches: &Matches, notes: &mut Vec<String>) -> Result<(), Clash> {
+        let earlier = self.last_editor(id);
+        if matches.is_empty() {
+            return Err(Clash { earlier: None, message: format!("section {section}: delete needs a where") });
+        }
+        let mut table = self
+            .moveset
+            .table(section)
+            .map_err(|message| Clash { earlier: earlier.clone(), message })?;
+        let words_per_record = RECORD_SIZES[section] / 4;
+        if let Some(index) = matches.keys().find(|&&index| index >= words_per_record) {
+            return Err(Clash {
+                earlier: None,
+                message: format!("section {section} has {words_per_record} words per record, w{index} is out of range"),
+            });
+        }
+        let mut records = Vec::new();
+        let mut origins = Vec::new();
+        let mut deleted = 0;
+        for (record, origin) in table.records.drain(..).zip(self.origins[section].drain(..)) {
+            let mut view = origin.words.clone();
+            for (&index, owner) in &origin.owners {
+                if owner == id {
+                    view[index] = word(&record, index);
+                }
+            }
+            if origin.sees(id) && matches.iter().all(|(&index, allowed)| allowed.contains(&view[index])) {
+                deleted += 1;
+                for (&index, owner) in origin.owners.iter().filter(|(_, owner)| *owner != id) {
+                    notes.push(format!(
+                        "later wins: {id} deletes entry {} s{section} record (key 0x{:x}) whose w{index} {owner} set",
+                        self.entry,
+                        word(&record, section_key(section))
+                    ));
+                }
+                continue;
+            }
+            records.push(record);
+            origins.push(origin);
+        }
+        table.records = records;
+        self.origins[section] = origins;
+        if deleted == 0 {
+            return Err(Clash {
+                earlier,
+                message: format!("section {section}: no record matches on top of the earlier mods"),
+            });
+        }
+        self.moveset.set_table(section, table);
+        self.note_editor(id);
+        Ok(())
+    }
 }

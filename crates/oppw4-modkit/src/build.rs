@@ -16,6 +16,7 @@ use crate::{
     rows::{self, Need, RowMod, RowPatch},
     recipe::{word_index, LuaStyle, MovesetRecipe, NodeRef, Recipe},
     shapes,
+    stage_script::{self, Block, Script, ScriptRecord},
     tables::{
         self, category_flags, costume_count_offset, costume_list_offset, variant_flags,
         variant_flags_offset, CostumeRow, COSTUMES_ENTRY, COSTUME_LIST_LEN, COSTUME_MENU_SLOTS,
@@ -98,9 +99,17 @@ pub fn log_lines(applied: &Applied) -> Vec<String> {
     ids.extend(applied.refused.iter().map(|(id, _)| id.as_str()));
     let mut lines = Vec::new();
     for id in ids {
-        let written = applied.written.get(id).map_or(&[][..], Vec::as_slice);
-        for line in written {
+        let (proved, written): (Vec<&String>, Vec<&String>) = applied
+            .written
+            .get(id)
+            .map_or(&[][..], Vec::as_slice)
+            .iter()
+            .partition(|line| line.contains(" read back "));
+        for line in &written {
             lines.push(format!("{id}: written {line}"));
+        }
+        for line in &proved {
+            lines.push(format!("{id}: proved {line}"));
         }
         let refused: Vec<&str> = applied
             .refused
@@ -136,12 +145,13 @@ fn legacy_written(recipe: &Recipe) -> Vec<String> {
     let mut lines = Vec::new();
     for moveset in recipe.movesets() {
         lines.push(format!(
-            "entry {} [moveset] copy_records={} copy_move={} add_record={} set={}",
+            "entry {} [moveset] copy_records={} copy_move={} add_record={} set={} delete={}",
             moveset.entry,
             moveset.copy_records.len(),
             moveset.copy_move.len(),
             moveset.add_record.len(),
-            moveset.set.len()
+            moveset.set.len(),
+            moveset.delete.len()
         ));
     }
     let movesets: BTreeSet<usize> = recipe.movesets().map(|moveset| moveset.entry).collect();
@@ -476,6 +486,7 @@ pub fn pinned_source(linkdata: &LinkData, recipe: &Recipe) -> Result<String, Bui
     let mut pinned = recipe.entries_read();
     pinned.extend(recipe.row_tables());
     pinned.extend(recipe.need.iter().map(|need| need.table));
+    pinned.extend(recipe.row.iter().filter_map(|row| row.copy_of.as_ref().map(|copy| copy.table)));
     for entry in pinned {
         let actual = entry_crc(&linkdata.entry(entry).map_err(recipe_error(id))?);
         match recipe.vanilla_crc(entry) {
@@ -560,6 +571,7 @@ struct Shared {
     linked: BTreeMap<usize, Vec<u8>>,
     entry64: Option<Vec<u8>>,
     cells: BTreeMap<usize, Vec<u8>>,
+    scripts: BTreeMap<usize, Vec<u8>>,
     entry3: Option<Vec<u8>>,
     costumes: Vec<CostumeGrant>,
     /// Per entry: byte offset -> the shared edit that wrote it, for the row patches' later-wins.
@@ -582,6 +594,7 @@ impl Shared {
         .filter_map(|(entry, bytes)| bytes.map(|bytes| (entry, bytes)))
         .chain(self.linked)
         .chain(self.cells)
+        .chain(self.scripts)
         .collect()
     }
 }
@@ -660,6 +673,15 @@ fn build_parts<'a>(linkdata: &LinkData, sorted: &[&'a Recipe], merge: bool) -> R
     })
 }
 
+/// The moveset payloads `recipe` builds, by entry.
+pub fn built_movesets(linkdata: &LinkData, recipe: &Recipe) -> Result<Vec<(usize, Vec<u8>)>, String> {
+    let mut report = Vec::new();
+    recipe
+        .movesets()
+        .map(|spec| Ok((spec.entry, build_moveset(linkdata, &recipe.info.id, spec, &mut report)?.bin)))
+        .collect()
+}
+
 fn replay_moveset(
     linkdata: &LinkData,
     merged: &mut MergedEntry,
@@ -735,6 +757,13 @@ fn replay_moveset(
             .set(id, set.section, &matches, &values, notes)
             .map_err(clash(format!("set s{}", set.section)))?;
     }
+    for delete in &spec.delete {
+        let context = |error: String| fail(format!("{id}: moveset entry {entry}: {error}"));
+        let matches = word_matches(&delete.matches).map_err(context)?;
+        merged
+            .delete(id, delete.section, &matches, notes)
+            .map_err(clash(format!("delete s{}", delete.section)))?;
+    }
     Ok(())
 }
 
@@ -809,11 +838,82 @@ fn check_row_patches(linkdata: &LinkData, sorted: &[&Recipe]) -> Result<(), Stri
     Ok(())
 }
 
+/// Builds with blocks switched by `when` at the settings' defaults. A recipe whose `when` names
+/// a setting is also checked with every true/false such setting on (number settings stay at their
+/// defaults, so a comparison is judged there), and its files pin the entries of every block. A conflict that only happens with settings on together is a warning in the report:
+/// the patcher refuses the mod at load if the user turns them all on.
 pub fn build(
     linkdata: &LinkData,
     recipes: &[Recipe],
     config: &BuildConfig,
 ) -> Result<BuildResult, String> {
+    let defaults: Vec<Recipe> = recipes.iter().map(|recipe| recipe.switched(false)).collect();
+    if config.layout != Layout::Patch || !recipes.iter().any(Recipe::has_setting_when) {
+        return build_switched(linkdata, &defaults, config);
+    }
+    build_switched(linkdata, &defaults, config)?;
+    let every_on = |error: String| format!("with every when setting on: {error}");
+    let mut on: Vec<Recipe> = recipes.iter().map(Recipe::every_when_on).collect();
+    let mut warnings = Vec::new();
+    let report = loop {
+        match check_patch(linkdata, &on) {
+            Ok(report) => break report,
+            Err(BuildError::Conflict { ids, message }) => {
+                let involved = conflict_settings(linkdata, &on, &ids, &message);
+                let Some((index, name)) = involved.first().cloned() else {
+                    return Err(every_on(message));
+                };
+                let names = involved
+                    .iter()
+                    .map(|(index, name)| format!("{}.{name}", on[*index].info.id))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                warnings.push(format!(
+                    "warning: with every when setting on: {message}; settings involved: {names}; the patcher refuses the mod at load when these are on together"
+                ));
+                on[index].settings.insert(name, 0);
+            }
+            Err(error) => return Err(every_on(error.to_string())),
+        }
+    };
+    let full: Vec<Recipe> = recipes.iter().map(|recipe| recipe.switched(true)).collect();
+    let mut sorted: Vec<&Recipe> = full.iter().collect();
+    sorted.sort_by(|a, b| a.info.id.cmp(&b.info.id));
+    let mut result = patch_mods(linkdata, &sorted, report).map_err(|error| every_on(error.to_string()))?;
+    result.report.extend(warnings);
+    Ok(result)
+}
+
+/// The checks and report of a `--patch` build of `recipes` switched at their current settings.
+fn check_patch(linkdata: &LinkData, recipes: &[Recipe]) -> Result<Vec<String>, BuildError> {
+    let switched: Vec<Recipe> = recipes.iter().map(|recipe| recipe.switched(false)).collect();
+    let sorted = sorted_checked(linkdata, &switched).map_err(BuildError::Other)?;
+    Ok(build_parts(linkdata, &sorted, false)?.report)
+}
+
+/// The `(recipe index, setting)` pairs that are on and whose turning off makes `message` go away.
+fn conflict_settings(linkdata: &LinkData, on: &[Recipe], ids: &[String; 2], message: &str) -> Vec<(usize, String)> {
+    let mut involved = Vec::new();
+    for (index, recipe) in on.iter().enumerate() {
+        if !ids.contains(&recipe.info.id) {
+            continue;
+        }
+        for name in recipe.when_bool_settings() {
+            if recipe.settings.get(&name).map_or(true, |value| *value == 0) {
+                continue;
+            }
+            let mut probe = on.to_vec();
+            probe[index].settings.insert(name.clone(), 0);
+            let same = matches!(check_patch(linkdata, &probe), Err(BuildError::Conflict { message: other, .. }) if other == message);
+            if !same {
+                involved.push((index, name));
+            }
+        }
+    }
+    involved
+}
+
+fn sorted_checked<'a>(linkdata: &LinkData, recipes: &'a [Recipe]) -> Result<Vec<&'a Recipe>, String> {
     if recipes.is_empty() {
         return Err("no recipes given".to_string());
     }
@@ -822,15 +922,29 @@ pub fn build(
     check_new_ids(linkdata, &sorted)?;
     check_row_claims(&sorted)?;
     check_row_patches(linkdata, &sorted)?;
+    Ok(sorted)
+}
+
+fn build_switched(
+    linkdata: &LinkData,
+    recipes: &[Recipe],
+    config: &BuildConfig,
+) -> Result<BuildResult, String> {
+    let sorted = sorted_checked(linkdata, recipes)?;
     if config.layout == Layout::Patch {
         return build_patch(linkdata, &sorted).map_err(|error| error.to_string());
     }
     if let Some(recipe) = sorted
         .iter()
-        .find(|recipe| !recipe.setting.is_empty() || !recipe.shared.stage_level.is_empty())
+        .find(|recipe| {
+            !recipe.setting.is_empty()
+                || !recipe.shared.stage_level.is_empty()
+                || !recipe.shared.script_block.is_empty()
+                || !recipe.shared.script_set.is_empty()
+        })
     {
         return Err(format!(
-            "{}: [[setting]] and [[shared.stage_level]] are read at load; build this recipe with --patch",
+            "{}: [[setting]], [[shared.stage_level]], [[shared.script_block]] and [[shared.script_set]] are read at load; build this recipe with --patch",
             recipe.info.id
         ));
     }
@@ -1152,7 +1266,11 @@ fn toml_text(text: &str) -> String {
 }
 
 fn build_patch(linkdata: &LinkData, sorted: &[&Recipe]) -> Result<BuildResult, BuildError> {
-    let Built { mut report, .. } = build_parts(linkdata, sorted, false)?;
+    let Built { report, .. } = build_parts(linkdata, sorted, false)?;
+    patch_mods(linkdata, sorted, report)
+}
+
+fn patch_mods(linkdata: &LinkData, sorted: &[&Recipe], mut report: Vec<String>) -> Result<BuildResult, BuildError> {
     let mut mods = Vec::new();
     for recipe in sorted {
         let id = recipe.info.id.as_str();
@@ -1278,6 +1396,21 @@ fn build_moveset(
             report.push(format!("    {} -> {}", words_text(&old), words_text(&new)));
         }
     }
+    for delete in &spec.delete {
+        let matches = word_matches(&delete.matches).map_err(context)?;
+        let deleted = moveset
+            .delete_records(delete.section, &matches)
+            .map_err(context)?;
+        report.push(format!(
+            "{id}: entry {} s{}: {} records deleted",
+            spec.entry,
+            delete.section,
+            deleted.len()
+        ));
+        for words in deleted {
+            report.push(format!("    {}", words_text(&words)));
+        }
+    }
     Ok(BuiltMoveset {
         entry: spec.entry,
         lua: moveset.to_lua(spec.entry).map_err(context)?,
@@ -1377,6 +1510,79 @@ impl Claims {
         }
         Some(out)
     }
+}
+
+/// The stage-script byte edits of one entry, keyed by block, record kind, record index and byte offset.
+#[derive(Default)]
+struct ScriptClaims {
+    bytes: BTreeMap<(usize, ScriptRecord, usize, usize), Claim>,
+    merge: bool,
+    notes: Vec<String>,
+}
+
+impl ScriptClaims {
+    fn claim(
+        &mut self,
+        entry: usize,
+        place: (usize, ScriptRecord, usize),
+        offset: usize,
+        bytes: &[u8],
+        recipe: &str,
+        what: String,
+    ) -> Result<(), BuildError> {
+        let (block, record, index) = place;
+        let mut overridden: Vec<(String, String)> = Vec::new();
+        for (step, &value) in bytes.iter().enumerate() {
+            let at = offset + step;
+            let key = (block, record, index, at);
+            let existing = self.bytes.get(&key).map(|claim| (claim.value, claim.recipe.clone(), claim.what.clone()));
+            match existing {
+                Some((earlier_value, _, _)) if earlier_value == value => {}
+                Some((earlier_value, earlier, earlier_what)) => {
+                    if self.merge && earlier != recipe {
+                        if !overridden.iter().any(|(owner, _)| *owner == earlier) {
+                            overridden.push((earlier, earlier_what));
+                        }
+                        self.bytes.insert(key, Claim { value, recipe: recipe.to_string(), what: what.clone() });
+                    } else {
+                        return Err(BuildError::Conflict {
+                            ids: [earlier.clone(), recipe.to_string()],
+                            message: format!(
+                                "conflict in entry {entry} block {block} {} {index} offset {at}: {earlier} ({earlier_what}) writes 0x{earlier_value:02x}, {recipe} ({what}) writes 0x{value:02x}",
+                                record.name()
+                            ),
+                        });
+                    }
+                }
+                None => {
+                    self.bytes.insert(key, Claim { value, recipe: recipe.to_string(), what: what.clone() });
+                }
+            }
+        }
+        for (earlier, earlier_what) in overridden {
+            self.notes.push(format!(
+                "later wins: {recipe} overrides {earlier} in entry {entry} block {block} {} {index} offset {offset}: {earlier_what} -> {what}",
+                record.name()
+            ));
+        }
+        Ok(())
+    }
+
+    fn apply(&self, script: &mut Script) {
+        for (&(block, record, index, at), claim) in &self.bytes {
+            script.blocks[block].records_mut(record)[index][at] = claim.value;
+        }
+    }
+}
+
+/// The decoded vanilla stage script of `entry`, read once per build.
+fn vanilla_script(linkdata: &LinkData, cache: &mut BTreeMap<usize, Script>, entry: usize) -> Result<Script, String> {
+    if let Some(script) = cache.get(&entry) {
+        return Ok(script.clone());
+    }
+    let script = stage_script::decode(&linkdata.entry(entry)?)?;
+    cache.insert(entry, script.clone());
+    Ok(script)
 }
 
 struct BitClaim {
@@ -1581,6 +1787,9 @@ fn build_shared(
     let mut hit_claims = BitClaims { merge, ..BitClaims::default() };
     let mut attack_claims = Claims { merge, ..Claims::default() };
     let mut cell_claims: BTreeMap<usize, Claims> = BTreeMap::new();
+    let mut script_cache: BTreeMap<usize, Script> = BTreeMap::new();
+    let mut script_claims: BTreeMap<usize, ScriptClaims> = BTreeMap::new();
+    let mut script_appends: BTreeMap<usize, Vec<Block>> = BTreeMap::new();
     let mut merged_groups = groups.as_deref().map(FormGroups::parse).transpose().map_err(BuildError::Other)?;
     let mut added_rows: BTreeMap<(usize, u32), (String, Vec<Vec<u8>>)> = BTreeMap::new();
     let mut row_adds: Vec<(String, usize, Vec<u8>)> = Vec::new();
@@ -2006,25 +2215,93 @@ fn build_shared(
                 )));
             }
             let row = (level - 1) as u16;
-            let keep_higher = recipe.flag(set.keep_higher.as_ref()).map_err(|error| fail(format!("{id}: {error}")))?;
-            let (offsets, pages) =
-                stage_level_offsets(&cells_vanilla[&QUEST_ENTRY], &set.mission_set(), set.page_set().as_ref())
-                    .map_err(|error| fail(format!("{id}: {error}")))?;
-            let quest = &cells_vanilla[&QUEST_ENTRY];
-            let offsets: Vec<usize> = offsets
-                .into_iter()
-                .filter(|&at| !keep_higher || u16::from_le_bytes([quest[at], quest[at + 1]]) <= row)
-                .collect();
+            let difficulties = set.difficulty_set();
+            let (offsets, pages) = stage_level_offsets(
+                &cells_vanilla[&QUEST_ENTRY],
+                &set.mission_set(),
+                set.page_set().as_ref(),
+                &difficulties,
+            )
+            .map_err(|error| fail(format!("{id}: {error}")))?;
             let what = format!(
-                "stage level {level} (row {row}){}: {} missions, {pages} pages, 4 difficulties",
-                if keep_higher { ", higher rows kept" } else { "" },
-                set.mission_set().len()
+                "stage level {level} (row {row}): {} missions, {pages} pages, {}",
+                set.mission_set().len(),
+                if difficulties.len() == tables::DIFFICULTIES {
+                    "4 difficulties".to_string()
+                } else {
+                    format!("difficulties {:?}", difficulties.iter().collect::<Vec<_>>())
+                }
             );
             let claims = cell_claims.entry(QUEST_ENTRY).or_insert_with(|| Claims { merge, ..Claims::default() });
             for at in offsets {
                 claims.claim(QUEST_ENTRY, at, &row.to_le_bytes(), id, what.clone())?;
             }
             claims.edits.push(format!("{id}: entry {QUEST_ENTRY} {what}"));
+        }
+        for block in &shared.script_block {
+            let label = format!("shared.script_block entry {} key {}", block.entry, block.key);
+            vanilla_script(linkdata, &mut script_cache, block.entry)
+                .map_err(|error| fail(format!("{id}: {label}: {error}")))?;
+            let appended = stage_script::block_from_text(block.parent, block.key, block.flags, &block.conditions, &block.effects)
+                .map_err(|error| fail(format!("{id}: {label}: {error}")))?;
+            report.push(format!(
+                "{id}: entry {} +1 block key {} ({} conditions, {} effects)",
+                block.entry,
+                block.key,
+                appended.conditions.len(),
+                appended.effects.len()
+            ));
+            script_appends.entry(block.entry).or_default().push(appended);
+        }
+        for set in &shared.script_set {
+            let label = format!(
+                "shared.script_set entry {} block {} {} {}",
+                set.entry,
+                set.block,
+                set.record.name(),
+                set.index
+            );
+            let vanilla = vanilla_script(linkdata, &mut script_cache, set.entry)
+                .map_err(|error| fail(format!("{id}: {label}: {error}")))?;
+            let Some(block) = vanilla.blocks.get(set.block) else {
+                return Err(fail(format!(
+                    "{id}: {label}: block {} is out of range; the vanilla entry has {} blocks",
+                    set.block,
+                    vanilla.blocks.len()
+                )));
+            };
+            let records = block.records(set.record);
+            let Some(record) = records.get(set.index) else {
+                return Err(fail(format!(
+                    "{id}: {label}: index {} is out of range; the block has {} {}s",
+                    set.index,
+                    records.len(),
+                    set.record.name()
+                )));
+            };
+            let found = stage_script::field(record, set.offset, set.width);
+            if found != set.from {
+                return Err(fail(format!(
+                    "{id}: {label} offset {}: the vanilla value is 0x{found:x}, from is 0x{:x}",
+                    set.offset, set.from
+                )));
+            }
+            let bytes = uint_bytes(set.value, set.width)
+                .map_err(|error| fail(format!("{id}: {label}: {error}")))?;
+            let what = format!(
+                "block {} {} {} offset {} width {} = {}",
+                set.block,
+                set.record.name(),
+                set.index,
+                set.offset,
+                set.width,
+                set.value
+            );
+            let claims = script_claims
+                .entry(set.entry)
+                .or_insert_with(|| ScriptClaims { merge, ..ScriptClaims::default() });
+            claims.claim(set.entry, (set.block, set.record, set.index), set.offset, &bytes, id, what.clone())?;
+            report.push(format!("{id}: entry {} {what}", set.entry));
         }
         if let Some(vanilla) = &costumes_vanilla {
             build_costumes(vanilla, recipe, &mut costume_claims, &mut costume_lists, &mut costumes, report)?;
@@ -2044,6 +2321,9 @@ fn build_shared(
     {
         notes.extend(claims.notes.iter().cloned());
     }
+    for claims in script_claims.values() {
+        notes.extend(claims.notes.iter().cloned());
+    }
     notes.extend(hit_claims.notes.iter().cloned());
     let entry3 = costumes_vanilla
         .as_deref()
@@ -2054,6 +2334,19 @@ fn build_shared(
         if let Some(bytes) = claims.apply(&cells_vanilla[&entry]) {
             cells.insert(entry, bytes);
         }
+    }
+
+    let mut scripts: BTreeMap<usize, Vec<u8>> = BTreeMap::new();
+    let script_entries: BTreeSet<usize> = script_claims.keys().chain(script_appends.keys()).copied().collect();
+    for entry in script_entries {
+        let mut script = vanilla_script(linkdata, &mut script_cache, entry).map_err(BuildError::Other)?;
+        if let Some(claims) = script_claims.get(&entry) {
+            claims.apply(&mut script);
+        }
+        if let Some(blocks) = script_appends.remove(&entry) {
+            script.blocks.extend(blocks);
+        }
+        scripts.insert(entry, stage_script::encode(&script));
     }
 
     let entry0 = skills
@@ -2246,6 +2539,7 @@ fn build_shared(
         linked,
         entry64,
         cells,
+        scripts,
         entry3,
         costumes,
         claims,

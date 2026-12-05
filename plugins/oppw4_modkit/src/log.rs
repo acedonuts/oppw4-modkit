@@ -10,6 +10,10 @@ pub(crate) fn init(host: HostApi<'_>) {
     let _ = HOST.set(OwnedHostApi::new(*host.abi()));
 }
 
+pub(crate) fn host() -> Option<&'static OwnedHostApi> {
+    HOST.get()
+}
+
 pub(crate) fn write(host: HostApi<'_>, message: impl Into<String>) {
     let _ = host.log().write(PLUGIN_ID, message.into());
 }

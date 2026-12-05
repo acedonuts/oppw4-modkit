@@ -1,4 +1,4 @@
 [plugin]
 id = "oppw4_modkit"
-version = "0.5.0"
+version = "0.6.0"
 entry = "oppw4_modkit.dll"

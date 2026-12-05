@@ -19,6 +19,7 @@ pub struct VirtualReplacement {
     pub rdb_tail_offset: Option<usize>,
     pub original_tail: Option<String>,
     pub virtual_prefix: Option<Vec<u8>>,
+    pub template_block: Option<Vec<u8>>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -49,6 +50,7 @@ pub fn assign_virtual_bin_offsets(
     for replacement in replacements
         .iter_mut()
         .filter(|replacement| replacement.archive_name.eq_ignore_ascii_case(archive_name))
+        .filter(|replacement| replacement.template_block.is_none())
     {
         let Some(mod_size) = replacement.mod_size else {
             continue;
@@ -125,6 +127,7 @@ fn build_replacement(
         rdb_tail_offset,
         original_tail: tail.map(|tail| tail.raw),
         virtual_prefix: build_virtual_prefix(block),
+        template_block: None,
     })
 }
 

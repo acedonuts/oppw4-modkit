@@ -1,0 +1,16 @@
+expect_sha256 = "76e9b14d170757b18f01cc20d7b624f5c6e7e2ce4d49f10378ba717bb2ecace6"
+
+[mod]
+id = "table_3364"
+name = "Table 3364 fixture"
+creator = "tables test"
+
+[vanilla]
+3364 = 0x72e77871
+
+[[row]]
+table = 3364
+op = "name_add"
+key = { block = 0 }
+index = 0x5f22
+name = "CE1ResourceEffect［HNC_H1_ARROW_MOVE］"

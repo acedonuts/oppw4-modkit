@@ -10,7 +10,9 @@ use plugin_sdk::{Oppw4FileProvider, Oppw4PluginApi};
 
 use crate::skin::{
     log,
-    patching::{ReplacementSource, VirtualHandle, VirtualManager, VirtualReplacement},
+    patching::{
+        ReplacementSource, ServedIndex, VirtualHandle, VirtualManager, VirtualReplacement,
+    },
     rdb_tracker::{self, TrackedFileKind},
 };
 
@@ -20,12 +22,22 @@ const WINDOWS_TO_UNIX_EPOCH_SECONDS: u64 = 11_644_473_600;
 static RUNTIME: OnceLock<Mutex<Option<VirtualManager>>> = OnceLock::new();
 static SOURCES: OnceLock<Mutex<HashMap<u64, ReplacementSource>>> = OnceLock::new();
 
+#[cfg(test)]
 pub(crate) fn install_replacements(replacements: Vec<VirtualReplacement>) -> bool {
+    install_replacements_with_indexes(replacements, Vec::new())
+}
+
+pub(crate) fn install_replacements_with_indexes(
+    replacements: Vec<VirtualReplacement>,
+    served_indexes: Vec<ServedIndex>,
+) -> bool {
     let runtime = RUNTIME.get_or_init(|| Mutex::new(None));
     let Ok(mut guard) = runtime.lock() else {
         return false;
     };
-    *guard = Some(VirtualManager::new(replacements));
+    let mut manager = VirtualManager::new(replacements);
+    manager.set_served_indexes(served_indexes);
+    *guard = Some(manager);
     true
 }
 
@@ -33,9 +45,10 @@ pub fn register_replacements(
     api: &Oppw4PluginApi,
     plugin_id: &CString,
     replacements: Vec<VirtualReplacement>,
+    served_indexes: Vec<ServedIndex>,
 ) -> i32 {
     let count = replacements.len();
-    if !install_replacements(replacements) {
+    if !install_replacements_with_indexes(replacements, served_indexes) {
         return -10;
     }
 
@@ -66,6 +79,16 @@ pub(crate) unsafe extern "system" fn provider_open_path(
         return -1;
     }
     let path = CStr::from_ptr(path_utf8).to_string_lossy();
+    if let Some((handle, archive_name)) =
+        with_manager(|manager| manager.open_served_index(&path)).flatten()
+    {
+        log::write_line(format!(
+            "RDB SERVE {archive_name}: handle=0x{:x} path={path}",
+            handle.as_raw()
+        ));
+        *out_handle = handle.as_raw();
+        return 1;
+    }
     let Some((handle, source)) = with_manager(|manager| {
         manager
             .open_by_path_fragment_with_replacement(file_name_or_path(&path).as_ref())

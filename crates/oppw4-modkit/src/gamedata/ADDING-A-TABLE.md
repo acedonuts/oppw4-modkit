@@ -24,7 +24,7 @@ python3 -I tools/table_layout.py entry $N
 ```
 
 It must end with `PASS`. If it says `no spec for entry N`, the entry is not in
-`reports/patcher-all-tables/layouts.tsv` yet: add its spec to `SPECS` in `tools/table_layout.py`, run
+the layout table yet: add its spec to `SPECS` in `tools/table_layout.py`, run
 `python3 -I tools/table_layout.py check`, and come back.
 
 Copy these lines of the output into step 2:
@@ -71,7 +71,8 @@ ops = ["replace"]
     offsets and first block): `kind = "blocks"`, `first_block` = the offset of block 0, and `block = "raw"` with
     `ops = ["replace"]` (a patch replaces one whole block), or `block = "names"` with `ops = ["name_set"]` when every
     block is `{u32 n, n x {u32 offset from the block start, u32 length incl. NUL}, names, zero padding to 16}` (entry
-    33). Leave out `header`, `count`, `row_size` and `key`.
+    33). Leave out `header`, `count`, `row_size` and `key`. A names table can also take `"name_add"` (alone or with
+    `"name_set"`): it appends one name to a block; see "Appending a name" below.
 
     ```toml
     [[table]]
@@ -130,3 +131,43 @@ It must end with `18/18 identical`.
 
 If a check fails and the fix would need a change outside `tables.toml` and `tests/tables/$N.toml`, stop and report
 the failing line instead.
+
+## Appending a name (`name_add`)
+
+A `blocks` table with `block = "names"` and `"name_add"` in `ops` takes one new name per `[[row]]`. The name gets
+the number `index`, which must be the block's next free number (its name count before the add). The write adds
+one `{offset, length}` pair, moves every existing name offset of that block by 8, appends the name and its NUL,
+pads the block to 16 again, and moves every later block's offset in the table header by the block's growth. Every
+other byte stays as it was. Two adds in one mod on one block take the next numbers in order, with no gap.
+
+Entry 32 (`resource_names`, 15 name blocks from `0x40`) takes `name_add` only. Block 2 holds the effect resource
+names (`CE1Effect［...］`) that entry 3359 row `+0` numbers. A new effect resource is three rows: the name, an
+entry 3359 row pointing at its number, and an entry 3360 row whose `+0` u16 is the new 3359 row:
+
+```toml
+[[row]]
+table = 32
+op = "name_add"
+key = { block = 2 }
+index = 0x91e          # vanilla block 2 holds 0x91e names
+name = "CE1Effect［0110_HNC_H1_ARROW］"
+
+[[row]]
+table = 3359
+op = "add"
+key = { row = 0x91e }  # vanilla 3359 has 0x91e rows
+row = [0x91e, 0x97485e9b, 0x18c041, 0x0]   # +0 name number, +4 the constant every row holds, +8 flags
+
+[[row]]
+table = 3360
+op = "add"
+key = { row = 0x5f22 } # vanilla 3360 has 0x5f22 rows; this is the new effect id
+row = [0xffff091e, 0x0, 0x3f800000, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x3f800000, 0x3f800000, 0x3f800000, 0xbf800000, 0xbf800000, 0xbf800000, 0x0]
+```
+
+Entry 3359 `+4` is `0x97485e9b` in all 2334 vanilla rows; no reader of 3359 reads it (the oppw4 repo's
+`wiki/ledgers/fields.tsv`, row `e3359 w1`). Copy it unchanged.
+
+If two mods both add a name at the same number, the build refuses the later one (or, with later-wins merging,
+the later name replaces the earlier one).
+

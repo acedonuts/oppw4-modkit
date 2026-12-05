@@ -2,14 +2,19 @@ use plugin_sdk::{plugin_abi_from_raw, HostApi, Oppw4PluginApi};
 
 mod constants;
 mod costumes;
+mod crash;
+mod effect_bounds;
+mod entry_trigger;
 mod hex;
 mod linkdata;
 mod log;
 mod lua;
+mod parts_toggle;
 mod payload;
 mod provider;
 mod skin;
 mod state;
+mod swapwalk;
 
 #[no_mangle]
 pub unsafe extern "system" fn oppw4_plugin_init(api: *const Oppw4PluginApi) -> i32 {
@@ -43,15 +48,19 @@ fn initialize(host: HostApi<'_>) -> Result<(), String> {
         .paths()
         .mods_root()
         .ok_or_else(|| "missing mods root".to_string())?;
-    state::initialize(game_root, mods_root)?;
+    state::initialize(game_root, mods_root.clone())?;
     let edits = state::with_mut(|state| state.edit_count()).unwrap_or(0);
     log::write(
         host,
         format!("oppw4_modkit initialized legacy_entry_patches={edits}"),
     );
     provider::register(host);
+    crash::install(host);
     costumes::install(host);
+    swapwalk::install(host);
+    parts_toggle::install(host, &mods_root);
     lua::register(host);
+    entry_trigger::install(host);
     Ok(())
 }
 

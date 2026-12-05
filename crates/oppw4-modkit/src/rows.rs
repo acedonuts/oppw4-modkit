@@ -4,6 +4,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde::Deserialize;
 
+use crate::recipe::When;
+
 use crate::{
     container::{read_u32, LinkData},
     gamedata::table::{self, AddAt, Count, Key, Kind, TableSpec},
@@ -19,6 +21,12 @@ pub enum Op {
     Delete,
     #[serde(rename = "name_set")]
     NameSet,
+    /// Appends one name to a names block; `index` is the number the name gets.
+    #[serde(rename = "name_add")]
+    NameAdd,
+    /// Appends one part name to a slot record (entry 54).
+    #[serde(rename = "slot_add")]
+    SlotAdd,
 }
 
 #[derive(Deserialize)]
@@ -51,6 +59,17 @@ struct RawRowPatch {
     bytes: Option<String>,
     index: Option<u32>,
     name: Option<String>,
+    #[serde(default)]
+    when: Option<When>,
+    copy_of: Option<CopyOf>,
+}
+
+/// The base row an add copies: a row of a rows table, named by that table's key.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CopyOf {
+    pub table: usize,
+    pub key: BTreeMap<String, u32>,
 }
 
 impl TryFrom<RawRowPatch> for RowPatch {
@@ -86,6 +105,8 @@ impl TryFrom<RawRowPatch> for RowPatch {
             bytes: raw.bytes,
             index: raw.index,
             name: raw.name,
+            when: raw.when,
+            copy_of: raw.copy_of,
         })
     }
 }
@@ -119,6 +140,10 @@ pub struct RowPatch {
     /// The name a `name_set` replaces.
     pub index: Option<u32>,
     pub name: Option<String>,
+    /// Applied unless this is false; see [`crate::recipe::When`] for the setting forms.
+    pub when: Option<When>,
+    /// An add whose row is a copy of this base row, with `set` applied to the copy.
+    pub copy_of: Option<CopyOf>,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -403,7 +428,9 @@ fn check_mod(
                 op => format!("table {t} takes no {}", shapes::op_name(op)),
             };
             return Err(match &layout.kind {
-                Kind::Rows if patch.op == Op::NameSet => format!("{refusal}; it is a rows table, and name_set works on name blocks"),
+                Kind::Rows if matches!(patch.op, Op::NameSet | Op::NameAdd) => {
+                    format!("{refusal}; it is a rows table, and {} works on name blocks", shapes::op_name(patch.op))
+                }
                 Kind::Rows => refusal,
                 Kind::Blocks { .. } => format!("{refusal}; it is a {} table, edited with {}", layout.kind_name(), shapes::op_name(layout.ops[0])),
                 Kind::Parts(_) => format!("{refusal}; it is a parts table, edited with replace by {{ part, row }}"),
@@ -419,7 +446,10 @@ fn check_mod(
                     None => linkdata.entry(t).and_then(|bytes| Shape::parse(layout, &bytes)),
                 })
                 .clone()?;
-            let found = shape.check(patch)?;
+            let mut found = shape.check(patch)?;
+            if patch.op == Op::SlotAdd {
+                slot_add_in_mod(&shape, patch, &checked.slots, &mut found)?;
+            }
             checked.written.push(Written {
                 table: t,
                 op: patch.op,
@@ -444,7 +474,7 @@ fn check_mod(
         let table = load(t)?;
         let key = show_key(&patch.key);
         match patch.op {
-            Op::NameSet => unreachable!("rows tables never allow name_set"),
+            Op::NameSet | Op::NameAdd | Op::SlotAdd => unreachable!("rows tables never allow name_set, name_add or slot_add"),
             Op::Replace => {
                 let at = table.resolve(t, &patch.key)?;
                 checked.written.push(Written { table: t, op: patch.op, place: format!("key {key} row {at}"), added: None });
@@ -499,9 +529,27 @@ fn check_mod(
                 checked.written.push(Written { table: t, op: patch.op, place: format!("key {key} row {at}"), added: None });
             }
             Op::Add => {
-                let Some(row) = &patch.row else {
-                    return Err(format!("table {t} key {key}: add needs row"));
+                let copied;
+                let row = match (&patch.row, &patch.copy_of) {
+                    (Some(_), Some(_)) => {
+                        return Err(format!("table {t} key {key}: add takes row or copy_of, not both"))
+                    }
+                    (Some(row), None) => row,
+                    (None, Some(copy)) => {
+                        let source = load(copy.table)?;
+                        let at = source.resolve(copy.table, &copy.key)?;
+                        let mut row = source.rows[at].clone();
+                        for (word, value) in words_of(t, layout, &patch.set)? {
+                            row[word] = value;
+                        }
+                        copied = row;
+                        &copied
+                    }
+                    (None, None) => return Err(format!("table {t} key {key}: add needs row or copy_of")),
                 };
+                if patch.copy_of.is_none() && !patch.set.is_empty() {
+                    return Err(format!("table {t} key {key}: an add's set is applied to a copy_of row only"));
+                }
                 if row.len() != layout.words() {
                     return Err(format!(
                         "table {t} key {key}: add row has {} words, the table's rows have {}",
@@ -518,9 +566,9 @@ fn check_mod(
                         if patch.key.len() != 1 {
                             return Err(format!("table {t}: add key is only row"));
                         }
-                        if at as usize != table.rows.len() {
+                        if (at as usize) < table.rows.len() {
                             return Err(format!(
-                                "table {t} key {key}: rows are appended at row = {}",
+                                "table {t} key {key}: rows are appended from row = {}",
                                 table.rows.len()
                             ));
                         }
@@ -561,12 +609,152 @@ fn check_mod(
             }
         }
     }
+    check_mask_rows(&checked, shaped, linkdata, shared)?;
+    let mut added: BTreeMap<(usize, usize), Vec<usize>> = BTreeMap::new();
+    for (t, slot, _) in &checked.slots {
+        if let Slot::NameAdd { block, index } = slot {
+            added.entry((*t, *block)).or_default().push(*index);
+        }
+    }
+    for ((t, block), mut indexes) in added {
+        indexes.sort_unstable();
+        let have = match shaped.get(&t) {
+            Some(Ok(shape)) => shape.names(block).map_or(0, <[Vec<u8>]>::len),
+            _ => 0,
+        };
+        if let Some((want, at)) = (have..).zip(&indexes).find(|(want, at)| want != *at) {
+            return Err(format!(
+                "table {t} key {{block={block}}}: names are appended at index = {want} in order with no gap; this mod adds index = {at}"
+            ));
+        }
+    }
     for &(t, at) in &checked.deletes {
         if checked.words.keys().any(|&(wt, wa, _)| wt == t && wa == at) {
             return Err(format!("table {t} row {at}: replaced and deleted by this mod"));
         }
     }
+    for t in &checked.tables {
+        let Ok(table) = load(*t) else { continue };
+        if table.layout.key != Key::Row {
+            continue;
+        }
+        let appended: Vec<usize> = checked
+            .keyed_adds
+            .range((*t, (0, 0))..(*t + 1, (0, 0)))
+            .map(|(&(_, (at, _)), _)| at as usize)
+            .collect();
+        if let Some(gap) = (table.rows.len()..).zip(&appended).find(|(want, at)| want != *at) {
+            return Err(format!(
+                "table {t}: rows are appended at row = {} in order with no gap; this mod adds row = {}",
+                gap.0, gap.1
+            ));
+        }
+    }
     Ok(checked)
+}
+
+/// A second `slot_add` on one record in the same mod: an auto-picked slot moves past the slots this
+/// mod already added, and the record stays within the 64-bit mask.
+fn slot_add_in_mod(
+    shape: &Shape,
+    patch: &RowPatch,
+    earlier: &[(usize, Slot, Value)],
+    found: &mut [(Slot, Value)],
+) -> Result<(), String> {
+    let t = patch.table;
+    let [(Slot::SlotAdd { block, index }, Value::Name(name))] = found else {
+        return Ok(());
+    };
+    let block = *block;
+    let ours: Vec<(u32, &Vec<u8>)> = earlier
+        .iter()
+        .filter_map(|(st, slot, value)| match (slot, value) {
+            (Slot::SlotAdd { block: b, index }, Value::Name(n)) if *st == t && *b == block => Some((*index, n)),
+            _ => None,
+        })
+        .collect();
+    if ours.iter().any(|(_, n)| *n == name) {
+        return Err(format!("table {t} key {{block={block}}}: part {:?} is added twice in this mod", String::from_utf8_lossy(name)));
+    }
+    let record = shape.slot_record(block)?;
+    if record.slots.len() + ours.len() >= shapes::MAX_SLOTS as usize {
+        return Err(format!("table {t} key {{block={block}}}: more than {} slots with this mod's adds", shapes::MAX_SLOTS));
+    }
+    if ours.iter().any(|(i, _)| i == index) {
+        if patch.index.is_some() {
+            return Err(format!("table {t} key {{block={block}}}: slot {index} is added twice in this mod"));
+        }
+        *index = (0..shapes::MAX_SLOTS)
+            .find(|slot| !record.slots.contains(slot) && !ours.iter().any(|(i, _)| i == slot))
+            .ok_or_else(|| format!("table {t} key {{block={block}}}: no free slot below {}", shapes::MAX_SLOTS))?;
+    }
+    Ok(())
+}
+
+/// The slot record an entry-52 row reads, with this mod's `slot_add`s on it.
+fn mod_record(
+    checked: &Checked,
+    shaped: &mut BTreeMap<usize, Result<Shape, String>>,
+    linkdata: &LinkData,
+    shared: &SharedBase,
+    model: usize,
+) -> Result<shapes::SlotRecord, String> {
+    let spec = layout(54)?;
+    let shape = shaped
+        .entry(54)
+        .or_insert_with(|| match shared.entries.get(&54) {
+            Some(bytes) => Shape::parse(spec, bytes),
+            None => linkdata.entry(54).and_then(|bytes| Shape::parse(spec, &bytes)),
+        })
+        .clone()?;
+    if model >= shape.block_count() {
+        return Err(format!("table 52: model {model} has no entry-54 record (the table has {})", shape.block_count()));
+    }
+    let mut record = shape.slot_record(model)?;
+    for (t, slot, value) in &checked.slots {
+        if let (54, Slot::SlotAdd { block, index }, Value::Name(name)) = (*t, slot, value) {
+            if *block == model {
+                record.slots.push(*index);
+                record.names.push(name.clone());
+            }
+        }
+    }
+    Ok(record)
+}
+
+/// Entry-52 rows a mod adds or replaces name a model with an entry-54 record, and set or clear
+/// only slots that record has.
+fn check_mask_rows(
+    checked: &Checked,
+    shaped: &mut BTreeMap<usize, Result<Shape, String>>,
+    linkdata: &LinkData,
+    shared: &SharedBase,
+) -> Result<(), String> {
+    for (t, slot, _) in &checked.slots {
+        if let Slot::SlotAdd { block, .. } = slot {
+            if checked.slots.iter().any(|(bt, other, _)| bt == t && *other == Slot::Block(*block)) {
+                return Err(format!("table {t} key {{block={block}}}: replaced and given a slot_add by this mod"));
+            }
+        }
+    }
+    let added = checked
+        .keyed_adds
+        .iter()
+        .filter(|((t, _), _)| *t == 52)
+        .map(|(_, row)| row.clone());
+    for row in added {
+        let (model, id) = (row[0], row[1]);
+        let record = mod_record(checked, shaped, linkdata, shared, model as usize)?;
+        for (what, lo, hi) in [("set", row[2], row[3]), ("clear", row[4], row[5])] {
+            let mask = u64::from(lo) | (u64::from(hi) << 32);
+            if let Some(bit) = (0..64).find(|bit| mask & (1u64 << bit) != 0 && !record.slots.contains(bit)) {
+                return Err(format!(
+                    "table 52 key {{w0=0x{model:x},w1=0x{id:x}}}: {what} mask 0x{mask:x} has bit {bit}, which model {model}'s entry-54 record has no slot for"
+                ));
+            }
+        }
+    }
+    Ok(())
 }
 
 fn insert_keyed(checked: &mut Checked, t: usize, sort: (u32, u32), row: &[u32], key: &str) -> Result<(), String> {
@@ -823,7 +1011,12 @@ fn apply_mode(
                 .then(|| rows.iter().rposition(|existing| existing[0] == row[0]))
                 .flatten()
             {
-                last + 1
+                if table.layout.add_at == AddAt::Key {
+                    let first = rows.iter().position(|existing| existing[0] == row[0]).unwrap_or(last);
+                    first + rows[first..=last].iter().position(|existing| existing[1] > row[1]).unwrap_or(last + 1 - first)
+                } else {
+                    last + 1
+                }
             } else {
                 rows.iter()
                     .position(|existing| table.sort_key(existing) > sort)
@@ -835,6 +1028,72 @@ fn apply_mode(
         table.rows = rows;
         out.entries.insert(t, table.to_bytes());
         finals.insert(t, table.rows);
+    }
+    let mut proofs: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    for ((t, slot), (value, owner)) in &slots {
+        let (Slot::NameAdd { block, index }, Value::Name(name)) = (slot, value) else {
+            continue;
+        };
+        let shown = String::from_utf8_lossy(name);
+        let found = out
+            .entries
+            .get(t)
+            .ok_or_else(|| format!("table {t} was not rebuilt"))
+            .and_then(|bytes| Shape::parse(layout(*t)?, bytes))
+            .map(|shape| shape.names(*block).map(<[Vec<u8>]>::to_vec).unwrap_or_default());
+        match found {
+            Ok(names) if names.get(*index) == Some(name) => proofs.entry(owner.to_string()).or_default().push(format!(
+                "table {t} read back key {{block={block}}}: {} names, name {index} (0x{index:x}) is {shown:?}",
+                names.len()
+            )),
+            Ok(_) => out.refused.push((owner.to_string(), format!("table {t} read back key {{block={block}}}: name {index} is not {shown:?}"))),
+            Err(reason) => out.refused.push((owner.to_string(), format!("table {t} read back: {reason}"))),
+        }
+    }
+    for ((t, slot), (value, owner)) in &slots {
+        let (Slot::SlotAdd { block, index }, Value::Name(name)) = (slot, value) else {
+            continue;
+        };
+        let shown = String::from_utf8_lossy(name);
+        let found = out
+            .entries
+            .get(t)
+            .ok_or_else(|| format!("table {t} was not rebuilt"))
+            .and_then(|bytes| Shape::parse(layout(*t)?, bytes))
+            .and_then(|shape| shape.slot_record(*block));
+        match found {
+            Ok(record) => match record.names.iter().position(|have| have == name) {
+                Some(at) if record.slots[at] == *index => proofs.entry(owner.to_string()).or_default().push(format!(
+                    "table {t} read back key {{block={block}}}: {} slots, part {shown:?} at slot {index} (bit 0x{:x}), hash31 0x{:08x}",
+                    record.slots.len(),
+                    1u64 << index,
+                    hash31(name)
+                )),
+                _ => out.refused.push((owner.to_string(), format!("table {t} read back key {{block={block}}}: part {shown:?} is not at slot {index}"))),
+            },
+            Err(reason) => out.refused.push((owner.to_string(), format!("table {t} read back: {reason}"))),
+        }
+    }
+    for ((t, sort), (row, owner)) in &keyed {
+        if *t != 52 {
+            continue;
+        }
+        let group: Vec<&Vec<u32>> = finals.get(t).map_or(Vec::new(), |rows| rows.iter().filter(|r| r[0] == sort.0).collect());
+        let present = group.iter().any(|r| *r == row);
+        let sorted = group.windows(2).all(|pair| pair[0][1] < pair[1][1]);
+        let mask = |lo: u32, hi: u32| u64::from(lo) | (u64::from(hi) << 32);
+        if present && sorted {
+            proofs.entry(owner.to_string()).or_default().push(format!(
+                "table 52 read back model {}: {} rows sorted by id, id {} set=0x{:016x} clear=0x{:016x}",
+                sort.0,
+                group.len(),
+                sort.1,
+                mask(row[2], row[3]),
+                mask(row[4], row[5])
+            ));
+        } else {
+            out.refused.push((owner.to_string(), format!("table 52 read back model {}: row id {} present={present}, group sorted={sorted}", sort.0, sort.1)));
+        }
     }
     for (id, edits) in written {
         let lines = edits
@@ -849,9 +1108,22 @@ fn apply_mode(
                 format!("table {} {} {}{at}", edit.table, shapes::op_name(edit.op), edit.place)
             })
             .collect();
+        let mut lines: Vec<String> = lines;
+        lines.extend(proofs.remove(&id).unwrap_or_default());
         out.written.push((id, lines));
     }
     out
+}
+
+/// The part-name hash the game takes of an entry-54 name at load (0x1415e1270).
+pub fn hash31(name: &[u8]) -> u32 {
+    let mut hash = 0u32;
+    let mut multiplier = 1u32;
+    for &byte in name {
+        multiplier = multiplier.wrapping_mul(0x1f);
+        hash = hash.wrapping_add((byte as i8 as i32 as u32).wrapping_mul(multiplier));
+    }
+    hash
 }
 
 fn describe_row(base: &BTreeMap<usize, Result<Table, String>>, t: usize, at: usize) -> String {
@@ -1480,6 +1752,8 @@ fn split_rows(
                     bytes: None,
                     index: None,
                     name: None,
+                    when: None,
+                    copy_of: None,
                 });
             }
         }

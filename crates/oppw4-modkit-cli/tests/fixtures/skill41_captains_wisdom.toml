@@ -1,0 +1,14 @@
+# Captain's Wisdom (skill 41): its set A level 0 value goes from 166 to 999.
+# Entry 19 row 41's effect word is 185, so the value lives at entry 50 payload 0x10 + 185*0x20 = 0x1730.
+
+[mod]
+id = "skill41_captains_wisdom"
+name = "Captain's Wisdom: level 0 restores Special Move gauge faster"
+creator = "acedonuts"
+
+[shared]
+register_on = ["luffy"]
+
+[[shared.effect_set]]
+skill = 41                  # entry 19 row; the row of entry 50 is its `effect` word, 185
+set = { a0 = 999 }          # set A level 0. Vanilla: a0 = 166, a1 = 333, a2 = 833, a3 = 916, a4 = 1000

@@ -109,3 +109,11 @@ fn write_u32(bytes: &mut [u8], offset: usize, value: u32) {
 fn align_up(value: usize, align: usize) -> usize {
     (value + align - 1) & !(align - 1)
 }
+
+pub(crate) fn entry(bytes: &[u8], index: usize) -> Result<Vec<u8>, String> {
+    let entries = parse(bytes)?;
+    let entry = entries
+        .get(index)
+        .ok_or_else(|| format!("entry {index} missing, {} entries", entries.len()))?;
+    inflate_entry(bytes, entry)
+}

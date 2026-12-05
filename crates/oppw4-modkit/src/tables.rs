@@ -201,7 +201,7 @@ pub const DIFFICULTIES: usize = 4;
 /// Shown level is row + 1; row 30 is a 9999 sentinel, so levels stop at 30.
 pub const MAX_STAGE_LEVEL: i64 = 30;
 
-fn quest_page_start(bytes: &[u8]) -> Result<usize, String> {
+pub fn quest_page_start(bytes: &[u8]) -> Result<usize, String> {
     let missions_end = MISSION_START + MISSION_COUNT as usize * MISSION_RECORD_SIZE;
     let pages = PAGE_COUNT as usize * PAGE_RECORD_SIZE;
     match bytes.len().checked_sub(pages) {
@@ -219,6 +219,7 @@ pub fn stage_level_offsets(
     bytes: &[u8],
     missions: &BTreeSet<u32>,
     pages: Option<&BTreeSet<u32>>,
+    difficulties: &BTreeSet<u32>,
 ) -> Result<(Vec<usize>, usize), String> {
     let page_start = quest_page_start(bytes)?;
     let mut offsets = Vec::new();
@@ -227,7 +228,7 @@ pub fn stage_level_offsets(
             return Err(format!("mission {mission} is out of range; missions are 0..{}", MISSION_COUNT - 1));
         }
         let base = MISSION_START + mission as usize * MISSION_RECORD_SIZE + MISSION_LEVELS_AT;
-        offsets.extend((0..DIFFICULTIES).map(|level| base + level * 2));
+        offsets.extend(difficulties.iter().filter(|&&d| (d as usize) < DIFFICULTIES).map(|&d| base + d as usize * 2));
     }
     let mut page_count = 0;
     for page in 0..PAGE_COUNT {
@@ -240,7 +241,7 @@ pub fn stage_level_offsets(
         if wanted {
             page_count += 1;
             let base = record + PAGE_LEVELS_AT;
-            offsets.extend((0..DIFFICULTIES).map(|level| base + level * 2));
+            offsets.extend(difficulties.iter().filter(|&&d| (d as usize) < DIFFICULTIES).map(|&d| base + d as usize * 2));
         }
     }
     Ok((offsets, page_count))

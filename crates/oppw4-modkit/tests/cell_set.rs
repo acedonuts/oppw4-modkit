@@ -21,7 +21,7 @@ fn vanilla(test: &str) -> Option<LinkData> {
 
 fn recipe(id: &str, value: u32) -> Recipe {
     Recipe::parse(&format!(
-        "[mod]\nid = \"{id}\"\nname = \"{id}\"\ncreator = \"test\"\n\n[shared]\nregister_on = [\"hancock\"]\n\n[[shared.cell_set]]\nentry = 40\nrow = 10\nfield = 0x5e\nwidth = 2\nvalue = {value}\n"
+        "[mod]\nid = \"{id}\"\nname = \"{id}\"\ncreator = \"test\"\n\n[shared]\nregister_on = [\"luffy\"]\n\n[[shared.cell_set]]\nentry = 40\nrow = 10\nfield = 0x5e\nwidth = 2\nvalue = {value}\n"
     ))
     .unwrap()
 }
@@ -108,9 +108,9 @@ fn entry_40_row_10_type_is_power_in_every_layout() {
     assert_eq!(at, 0x60e, "Hancock's type is at entry 40 offset 0x60e");
     assert_eq!(&base[at..at + 2], &[2, 0], "vanilla Hancock is Technique");
 
-    let recipe = recipe("hancock_type", 0);
+    let recipe = recipe("type_mod", 0);
     let built = build_one(&linkdata, std::slice::from_ref(&recipe), Layout::Single).unwrap();
-    let single = shipped_entry(&built, "hancock_type", TYPES_ENTRY);
+    let single = shipped_entry(&built, "type_mod", TYPES_ENTRY);
     assert_eq!(differing_outside(&base, &single, at..at + 2), Vec::<usize>::new());
     assert_eq!(&single[at..at + 2], &[0, 0], "the type is not Power");
 
@@ -159,9 +159,9 @@ fn the_entry_40_payload_matches_the_hand_built_report() {
         "the report changes more than Hancock's type byte"
     );
 
-    let recipe = recipe("hancock_type", 0);
+    let recipe = recipe("type_mod", 0);
     let built = build_one(&linkdata, std::slice::from_ref(&recipe), Layout::Single).unwrap();
-    let single = shipped_entry(&built, "hancock_type", TYPES_ENTRY);
+    let single = shipped_entry(&built, "type_mod", TYPES_ENTRY);
     assert_eq!(single, report, "the built entry 40 payload is not the hand-built one");
 }
 

@@ -23,14 +23,24 @@
 # Optional fields:
 #   start = 2572               # offset of row 0 when it is not `header` (entry 17)
 #   w0_is_row = true           # refuse a payload whose word 0 is not the row position
-#   add_at = "end"             # where an add goes: "sorted" by key (default) or "end"
+#   add_at = "end"             # where an add goes: "sorted" by key (default), "end", or "key": inside its
+#                              #  w0 group in w1 order (a two-word key whose groups the game reads sorted)
+#   through = 640              # the same layout for every entry from `entry` through this one (one fixture covers them)
 #
 # kind "blocks" (an offset table: word 0 = block count, the u32 block offsets, zero padding, blocks back to back):
 #   kind = "blocks"
 #   first_block = 0xd50        # offset of block 0 (= the first offset)
 #   block = "raw"              # "raw": op "replace" swaps a whole block; ops = ["replace"]
 #                              # "names": {u32 n, n x {u32 offset from the block start, u32 length incl. NUL},
-#                              #  names back to back, zero padding to 16}; op "name_set"; ops = ["name_set"]
+#                              #  names back to back, zero padding to 16}; op "name_set" renames one name,
+#                              #  "name_add" appends one; ops = ["name_set"], ["name_add"] or both
+#                              # "slots": a part-visibility record (entry 54); "replace" swaps it whole,
+#                              #  "slot_add" appends one part name with its slot; ops = ["replace", "slot_add"]
+#
+# kind "names" (the whole payload is one names block, key {block = 0}: {u32 n, n x {u32 offset from the payload
+#   start, u32 length incl. NUL}, names back to back}, no zero padding after the last name; entry 3364):
+#   kind = "names"
+#   ops = ["name_add"]          # "name_set", "name_add" or both, as for block = "names"
 #
 # kind "parts" (several fixed tables in one payload; bytes no part names are kept as they are):
 #   kind = "parts"
@@ -182,6 +192,16 @@ ops = ["replace", "add"]
 add_at = "end"
 
 [[table]]
+entry = 3359
+name = "effect_resources"
+header = 16
+count = "word0"
+row_size = 16
+key = ["row"]
+ops = ["replace", "add"]
+add_at = "end"
+
+[[table]]
 entry = 2908
 name = "valid_effects"
 header = 16
@@ -233,5 +253,69 @@ entry = 54
 name = "actor_blocks"
 kind = "blocks"
 first_block = 0xd50
-block = "raw"
+block = "slots"
+ops = ["replace", "slot_add"]
+
+[[table]]
+entry = 268
+through = 640
+name = "type_rows"
+header = 16
+count = "word0"
+row_size = 96
+key = ["row"]
+ops = ["replace", "add"]
+add_at = "end"
+
+[[table]]
+entry = 20
+name = "mission_rewards"
+kind = "parts"
 ops = ["replace"]
+
+[[table.part]]
+name = "missions"
+start = 0x0
+count = { fixed = 250 }
+row_size = 48
+
+[[table.part]]
+name = "keyed"
+start = 0x36fc
+count = { fixed = 10 }
+row_size = 48
+
+[[table]]
+entry = 56
+name = "status_definitions"
+header = 16
+count = "word0"
+row_size = 48
+key = ["w0"]
+w0_is_row = true
+ops = ["replace", "add"]
+add_at = "end"
+
+[[table]]
+entry = 52
+name = "part_visibility_masks"
+header = 16
+count = "word0"
+row_size = 32
+key = ["w0", "w1"]
+ops = ["replace", "add"]
+add_at = "key"
+
+[[table]]
+entry = 32
+name = "resource_names"
+kind = "blocks"
+first_block = 0x40
+block = "names"
+ops = ["name_add"]
+
+[[table]]
+entry = 3364
+name = "effect_display_names"
+kind = "names"
+ops = ["name_add"]

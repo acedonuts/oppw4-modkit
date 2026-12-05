@@ -1,0 +1,16 @@
+expect_sha256 = "0a6a2bdff97681f49f76ef592f7ecc7096d9b1fdf6512c57f786a81d8316968c"
+
+[mod]
+id = "table_32"
+name = "Table 32 fixture"
+creator = "tables test"
+
+[vanilla]
+32 = 0x1ca417de
+
+[[row]]
+table = 32
+op = "name_add"
+key = { block = 2 }
+index = 0x91e
+name = "CE1Effect［0110_HNC_H1_ARROW］"

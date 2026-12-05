@@ -362,6 +362,39 @@ impl Moveset {
         Ok(changed)
     }
 
+    /// Removes every record of `section` whose words match all of `matches`; returns their words.
+    pub fn delete_records(&mut self, section: usize, matches: &Matches) -> Result<Vec<Vec<u32>>, String> {
+        if section >= SECTION_COUNT {
+            return Err(format!("section {section} does not exist"));
+        }
+        if matches.is_empty() {
+            return Err(format!("section {section}: delete needs a where"));
+        }
+        let words_per_record = RECORD_SIZES[section] / 4;
+        if let Some(index) = matches.keys().find(|&&index| index >= words_per_record) {
+            return Err(format!(
+                "section {section} has {words_per_record} words per record, w{index} is out of range"
+            ));
+        }
+        let mut table = self.table(section)?;
+        let mut deleted = Vec::new();
+        table.records.retain(|record| {
+            let hit = matches_all(record, matches);
+            if hit {
+                deleted.push(record_words(record));
+            }
+            !hit
+        });
+        if deleted.is_empty() {
+            return Err(format!(
+                "section {section}: no record matches {}",
+                describe_matches(matches)
+            ));
+        }
+        self.set_table(section, table);
+        Ok(deleted)
+    }
+
     pub fn has_key(&self, key_value: u32) -> Result<Vec<usize>, String> {
         let mut sections = Vec::new();
         for section in (0..SECTION_COUNT).filter(|&section| copies_records(section)) {

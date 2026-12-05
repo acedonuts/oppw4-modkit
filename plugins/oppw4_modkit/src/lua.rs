@@ -146,7 +146,14 @@ fn read_settings(
     let file = edits.with_file_name(SETTINGS_FILE);
     let mut lines = Vec::new();
     let text = if is_current_mod_zip(lua)? {
-        read_mod_bytes(lua, &file).ok().map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
+        match read_mod_bytes(lua, &file) {
+            Ok(bytes) => Some(String::from_utf8_lossy(&bytes).into_owned()),
+            Err(error) if is_zip_entry_missing(&error) => None,
+            Err(error) => {
+                lines.push(format!("could not read {} from the zip, using the defaults: {error}", file.display()));
+                None
+            }
+        }
     } else {
         let full = resolve_directory_mod_file(lua, &file)?;
         if full.is_file() {
@@ -288,10 +295,7 @@ fn read_mod_bytes(lua: &Lua, path: &Path) -> mlua::Result<Vec<u8>> {
     }
     if is_current_mod_zip(lua)? {
         let zip_path = mod_root(lua)?;
-        let zip_root = lua
-            .globals()
-            .get::<Option<String>>("__oppw4_mod_zip_root")?
-            .unwrap_or_default();
+        let zip_root = current_zip_root(lua, &zip_path)?;
         return read_zip_entry(&zip_path, &zip_entry_path(&zip_root, path))
             .map_err(mlua::Error::external);
     }
@@ -322,6 +326,47 @@ fn is_current_mod_zip(lua: &Lua) -> mlua::Result<bool> {
         .globals()
         .get::<Option<bool>>("__oppw4_mod_is_zip")?
         .unwrap_or(false))
+}
+
+fn current_zip_root(lua: &Lua, zip_path: &Path) -> mlua::Result<String> {
+    let set = lua
+        .globals()
+        .get::<Option<String>>("__oppw4_mod_zip_root")?
+        .unwrap_or_default();
+    if !set.is_empty() {
+        return Ok(set);
+    }
+    Ok(detect_zip_root(zip_path).unwrap_or_default())
+}
+
+/// The loader's rule: a top-level mod.toml, else exactly one nested `<folder>/mod.toml`.
+fn detect_zip_root(zip_path: &Path) -> std::io::Result<String> {
+    let file = fs::File::open(zip_path)?;
+    let archive = zip::ZipArchive::new(file).map_err(zip_error)?;
+    let mut nested = Vec::new();
+    for name in archive.file_names() {
+        if name == "mod.toml" {
+            return Ok(String::new());
+        }
+        if name.ends_with("/mod.toml") && !name.contains("../") {
+            nested.push(name);
+        }
+    }
+    match nested.as_slice() {
+        [only] => Ok(only[..only.len() - "mod.toml".len()].to_string()),
+        _ => Ok(String::new()),
+    }
+}
+
+fn is_zip_entry_missing(error: &mlua::Error) -> bool {
+    let mlua::Error::ExternalError(inner) = error else {
+        return false;
+    };
+    inner
+        .downcast_ref::<std::io::Error>()
+        .and_then(|io| io.get_ref())
+        .and_then(|inner| inner.downcast_ref::<zip::result::ZipError>())
+        .is_some_and(|zip| matches!(zip, zip::result::ZipError::FileNotFound))
 }
 
 fn read_zip_entry(path: &Path, entry_name: &str) -> std::io::Result<Vec<u8>> {
@@ -770,6 +815,85 @@ when = [{ setting = "toggle", is = false }, { setting = "level", at_most = 12 }]
             moveset.get::<u16>("source_entry").expect("source_entry"),
             247
         );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    fn zip_settings_lua(test: &str, entries: &[(&str, &str)], zip_root: Option<&str>) -> (Lua, PathBuf) {
+        let lua = Lua::new();
+        let root = std::env::temp_dir().join(format!("oppw4-zip-root-{test}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).expect("root");
+        let zip_path = root.join("mod.zip");
+        write_zip(&zip_path, entries);
+        lua.globals().set("__oppw4_mod_root", zip_path.to_string_lossy().to_string()).expect("root global");
+        lua.globals().set("__oppw4_mod_is_zip", true).expect("zip global");
+        if let Some(zip_root) = zip_root {
+            lua.globals().set("__oppw4_mod_zip_root", zip_root).expect("zip root global");
+        }
+        (lua, root)
+    }
+
+    #[test]
+    fn nested_zip_without_zip_root_global_reads_the_nested_folder() {
+        let (lua, root) = zip_settings_lua(
+            "nested",
+            &[
+                ("README.txt", "readme"),
+                ("mymod/mod.toml", "id = \"mymod\""),
+                ("mymod/edits.toml", "nested edits"),
+                ("mymod/settings.toml", "level = 27\n"),
+            ],
+            None,
+        );
+        let mut recipe = Recipe::parse(LEVEL_RECIPE).expect("recipe");
+        read_settings(&lua, &mut recipe, Path::new("edits.toml"), "levels", &[], |_| None).expect("settings");
+        assert_eq!(recipe.settings["level"], 27);
+        assert_eq!(read_mod_bytes(&lua, Path::new("edits.toml")).expect("edits"), b"nested edits");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn flat_zip_without_zip_root_global_reads_the_top_level() {
+        let (lua, root) = zip_settings_lua(
+            "flat",
+            &[("mod.toml", "id = \"flat\""), ("edits.toml", "flat edits"), ("settings.toml", "level = 12\n")],
+            None,
+        );
+        let mut recipe = Recipe::parse(LEVEL_RECIPE).expect("recipe");
+        read_settings(&lua, &mut recipe, Path::new("edits.toml"), "levels", &[], |_| None).expect("settings");
+        assert_eq!(recipe.settings["level"], 12);
+        assert_eq!(read_mod_bytes(&lua, Path::new("edits.toml")).expect("edits"), b"flat edits");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_set_zip_root_global_wins_over_the_detected_root() {
+        let (lua, root) = zip_settings_lua(
+            "explicit",
+            &[
+                ("mymod/mod.toml", "id = \"mymod\""),
+                ("mymod/edits.toml", "detected edits"),
+                ("other/edits.toml", "explicit edits"),
+            ],
+            Some("other/"),
+        );
+        assert_eq!(read_mod_bytes(&lua, Path::new("edits.toml")).expect("edits"), b"explicit edits");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn two_nested_manifests_fall_back_to_the_top_level() {
+        let (lua, root) = zip_settings_lua(
+            "ambiguous",
+            &[
+                ("a/mod.toml", "id = \"a\""),
+                ("a/edits.toml", "a edits"),
+                ("b/mod.toml", "id = \"b\""),
+                ("edits.toml", "top edits"),
+            ],
+            None,
+        );
+        assert_eq!(read_mod_bytes(&lua, Path::new("edits.toml")).expect("edits"), b"top edits");
         let _ = std::fs::remove_dir_all(&root);
     }
 

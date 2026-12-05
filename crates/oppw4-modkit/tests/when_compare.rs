@@ -69,11 +69,13 @@ fn is_tests_a_true_false_setting_either_way() {
 }
 
 #[test]
-fn a_bad_value_skips_an_is_false_block() {
+fn a_bad_value_keeps_the_default_for_an_is_false_block() {
     let mut recipe = parse(&row("{ setting = \"extra\", is = false }", 1251)).unwrap();
     let problems = recipe.apply_settings("extra = 3\n");
-    assert!(problems.iter().any(|line| line == "skipped 1 edit block(s) whose when uses a bad setting"), "{problems:?}");
-    assert!(recipe.row.is_empty());
+    assert_eq!(problems, vec!["settings.toml: extra = 3 is not true or false, using the default false".to_string()]);
+    assert_eq!(recipe.settings["extra"], 0);
+    assert!(recipe.switch_off().is_empty());
+    assert_eq!(recipe.row.len(), 1);
 }
 
 #[test]
@@ -102,11 +104,13 @@ fn launch_options_feed_a_comparison() {
 }
 
 #[test]
-fn a_bad_value_skips_a_list_that_names_it() {
+fn a_bad_value_in_a_list_keeps_the_default() {
     let mut recipe = parse(&row("[{ setting = \"extra\" }, { setting = \"level\", above = 1 }]", 1251)).unwrap();
-    let problems = recipe.apply_settings("level = 99\n");
-    assert!(problems.iter().any(|line| line == "skipped 1 edit block(s) whose when uses a bad setting"), "{problems:?}");
-    assert!(recipe.row.is_empty());
+    let problems = recipe.apply_settings("extra = true\nlevel = 99\n");
+    assert_eq!(problems, vec!["settings.toml: level = 99 is not a whole number from 1 to 30, using the default 20".to_string()]);
+    assert_eq!(recipe.settings["level"], 20);
+    assert!(recipe.switch_off().is_empty());
+    assert_eq!(recipe.row.len(), 1);
 }
 
 #[test]

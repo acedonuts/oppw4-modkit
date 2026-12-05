@@ -859,15 +859,13 @@ impl Recipe {
     }
 
     /// Reads a settings file. A value that is missing keeps its default. A value that is not
-    /// an integer from `min` to `max` is a problem: the edits that use it are skipped and the
-    /// rest of the recipe stays. Returns one line per problem.
+    /// an integer from `min` to `max` is a problem: the setting keeps its default. A file that
+    /// does not parse leaves every setting at its default. Returns one line per problem.
     pub fn apply_settings(&mut self, text: &str) -> Vec<String> {
         let mut problems = Vec::new();
-        let mut bad: BTreeSet<String> = BTreeSet::new();
         match toml::from_str::<toml::Table>(text) {
             Err(error) => {
-                problems.push(format!("{SETTINGS_FILE} does not parse: {error}"));
-                bad.extend(self.setting.iter().map(|setting| setting.name.clone()));
+                problems.push(format!("{SETTINGS_FILE} does not parse, using every setting's default: {error}"));
             }
             Ok(table) => {
                 for (name, value) in &table {
@@ -880,33 +878,14 @@ impl Recipe {
                             self.settings.insert(name.clone(), number);
                         }
                         Err(problem) => {
-                            problems.push(format!("{SETTINGS_FILE}: {problem}"));
-                            bad.insert(name.clone());
+                            let default = match setting.default {
+                                SettingDefault::Bool(on) => on.to_string(),
+                                SettingDefault::Int(number) => number.to_string(),
+                            };
+                            problems.push(format!("{SETTINGS_FILE}: {problem}, using the default {default}"));
                         }
                     }
                 }
-            }
-        }
-        if !bad.is_empty() {
-            let before = self.shared.stage_level.len();
-            self.shared
-                .stage_level
-                .retain(|set| {
-                    let uses = |name: Option<&str>| name.map_or(false, |name| bad.contains(name));
-                    !uses(set.level.setting())
-                });
-            let skipped = before - self.shared.stage_level.len();
-            if skipped > 0 {
-                problems.push(format!("skipped {skipped} stage_level edit(s) that use a bad setting"));
-            }
-            let mut skipped = 0;
-            self.retain_blocks(|_, when| {
-                let keep = !when.map_or(false, |when| when.conditions().iter().any(|c| bad.contains(&c.setting)));
-                skipped += usize::from(!keep);
-                keep
-            });
-            if skipped > 0 {
-                problems.push(format!("skipped {skipped} edit block(s) whose when uses a bad setting"));
             }
         }
         problems

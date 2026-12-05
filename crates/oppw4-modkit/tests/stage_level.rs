@@ -62,12 +62,21 @@ fn a_settings_file_value_in_range_is_taken() {
 }
 
 #[test]
-fn a_bad_settings_value_skips_the_edits_that_use_it() {
-    for text in ["level = 0\n", "level = 31\n", "level = \"twenty\"\n", "level = 20.5\n", "level = = 3\n"] {
+fn a_bad_settings_value_keeps_the_default_and_the_edits() {
+    for (text, says) in [
+        ("level = 0\n", "settings.toml: level = 0 is not a whole number from 1 to 30, using the default 20"),
+        ("level = 31\n", "settings.toml: level = 31 is not a whole number from 1 to 30, using the default 20"),
+        ("level = \"twenty\"\n", "settings.toml: level = \"twenty\" is not a whole number from 1 to 30, using the default 20"),
+        ("level = 20.5\n", "settings.toml: level = 20.5 is not a whole number from 1 to 30, using the default 20"),
+        ("level = = 3\n", "settings.toml does not parse, using every setting's default: "),
+    ] {
         let mut recipe = recipe(&levels("missions = [1]")).unwrap();
         let problems = recipe.apply_settings(text);
-        assert!(problems.iter().any(|line| line.starts_with("skipped 1 stage_level")), "{text}: {problems:?}");
-        assert!(recipe.changes_nothing(), "{text}");
+        assert_eq!(problems.len(), 1, "{text}: {problems:?}");
+        assert!(problems[0].starts_with(says), "{text}: {problems:?}");
+        assert_eq!(recipe.settings["level"], 20, "{text}");
+        assert_eq!(recipe.shared.stage_level.len(), 1, "{text}");
+        assert!(!recipe.changes_nothing(), "{text}");
     }
 }
 
@@ -172,9 +181,10 @@ fn a_bool_setting_reads_true_or_false() {
     assert_eq!(recipe.settings["toggle"], 1);
     let mut bad = self::recipe(&keep_levels("missions = [1]")).unwrap();
     let problems = bad.apply_settings("toggle = 1\n");
-    assert!(problems.iter().any(|line| line.contains("is not true or false")), "{problems:?}");
-    bad.switch_off();
-    assert!(bad.shared.stage_level.is_empty());
+    assert_eq!(problems, vec!["settings.toml: toggle = 1 is not true or false, using the default false".to_string()]);
+    assert_eq!(bad.settings["toggle"], 0);
+    assert!(bad.switch_off().is_empty());
+    assert_eq!(bad.shared.stage_level.len(), 1);
 }
 
 #[test]

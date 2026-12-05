@@ -438,13 +438,14 @@ level = { setting = "level" }
     }
 
     #[test]
-    fn a_bad_setting_skips_the_edits_that_use_it() {
+    fn a_bad_setting_keeps_its_default_and_the_edits() {
         let (lua, root) = settings_lua("bad");
         std::fs::write(root.join(SETTINGS_FILE), "level = 31\n").expect("write");
         let mut recipe = Recipe::parse(LEVEL_RECIPE).expect("recipe");
         let lines = read_settings(&lua, &mut recipe, Path::new("edits.toml"), "levels", &[], |_| None).expect("settings");
-        assert!(lines.iter().any(|line| line.contains("level = 31 is not a whole number from 1 to 30")), "{lines:?}");
-        assert!(recipe.changes_nothing());
+        assert!(lines.iter().any(|line| line.contains("level = 31 is not a whole number from 1 to 30, using the default 20")), "{lines:?}");
+        assert_eq!(recipe.settings["level"], 20);
+        assert!(!recipe.changes_nothing());
         let _ = std::fs::remove_dir_all(&root);
     }
 
@@ -596,9 +597,11 @@ when = [{ setting = "toggle", is = false }, { setting = "level", at_most = 12 }]
         let (recipe, _, _) = run("is-raise", "level = 13\ntoggle = false\n", &[]);
         assert_eq!(recipe.shared.stage_level.len(), 1);
         assert!(recipe.shared.stage_level[0].when.as_ref().unwrap().conditions()[0].above == Some(12));
-        let (recipe, read, _) = run("is-bad", "level = 10\ntoggle = 3\n", &[]);
-        assert!(read.iter().any(|line| line.contains("skipped 1 edit block(s) whose when uses a bad setting")), "{read:?}");
+        let (recipe, read, lines) = run("is-bad", "level = 10\ntoggle = 3\n", &[]);
+        assert!(read.iter().any(|line| line.contains("toggle = 3 is not true or false, using the default true")), "{read:?}");
+        assert_eq!(recipe.settings["toggle"], 1);
         assert_eq!(recipe.shared.stage_level.len(), 0);
+        assert!(lines.contains(&"shared.stage_level block switched off: when setting toggle is true".to_string()), "{lines:?}");
     }
 
     #[test]

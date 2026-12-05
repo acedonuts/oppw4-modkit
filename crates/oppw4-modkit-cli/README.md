@@ -652,8 +652,8 @@ level = 20
 ```
 
 A missing value keeps its default. A value that is not a whole number from `min` to `max` (or not `true` or
-`false` for a true/false setting), or a file that does not
-parse, skips the edits that use that setting and keeps the rest of the mod; the plugin log has one
+`false` for a true/false setting) keeps that setting's default, and a file that does not parse keeps every
+setting's default; the edits stay either way. The plugin log has one
 `settings mod=... recipe=...:` line per problem and one with the values in use. A name that is not a setting is
 logged and ignored.
 

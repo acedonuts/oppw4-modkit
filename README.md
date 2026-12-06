@@ -1,7 +1,7 @@
 # OPPW4 modkit
 
-OPPW4 modkit is a plugin for One Piece: Pirate Warriors 4. It extends Glubus' `moveset_patcher` and includes their
-`skin_patcher`.
+OPPW4 modkit is a plugin for One Piece: Pirate Warriors 4. It replaces Glubus' `moveset_patcher` and `skin_patcher`.
+Mods made for either one still load.
 
 ## Features
 
@@ -31,7 +31,7 @@ OPPW4 modkit is a plugin for One Piece: Pirate Warriors 4. It extends Glubus' `m
 
 ## Mod settings
 
-Some mods have settings. For a folder mod, the modkit writes a `settings.toml` file into the mod folder with the
+Some mods have settings. When a folder mod has no `settings.toml`, the modkit writes one into the mod folder with the
 default values. To change a value, edit that file. Then restart the game. A zip mod can include its own
 `settings.toml`.
 
@@ -51,8 +51,7 @@ Every bad value goes into the log. A bad launch option changes nothing, so the s
 
 ## For mod authors
 
-New mods use `plugins = ["oppw4_modkit"]` in `mod.toml` and `require("oppw4_modkit")` in Lua. Older mods that
-name `moveset_patcher` or `skin_patcher` still load.
+New mods use `plugins = ["oppw4_modkit"]` in `mod.toml` and `require("oppw4_modkit")` in Lua.
 
 The modkit refuses `keep_higher` in `[[shared.stage_level]]`. Version 0.5.0 accepted it.
 

@@ -259,6 +259,7 @@ pub(crate) struct VirtualFile {
     bytes: Vec<u8>,
     next_handle: u64,
     positions: BTreeMap<u64, usize>,
+    read_log: bool,
 }
 
 impl VirtualFile {
@@ -267,7 +268,32 @@ impl VirtualFile {
             bytes,
             next_handle: 1,
             positions: BTreeMap::new(),
+            read_log: std::env::var_os("OPPW4_MODKIT_READ_LOG").is_some(),
         }
+    }
+
+    /// The entries whose payload overlaps `start..end`, as (first, count).
+    fn entries_in(&self, start: usize, end: usize) -> (Option<usize>, usize) {
+        let u32_at = |offset: usize| {
+            self.bytes
+                .get(offset..offset + 4)
+                .map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]) as usize)
+        };
+        let count = u32_at(4).unwrap_or(0);
+        let mut first = None;
+        let mut hits = 0;
+        for index in 0..count {
+            let record = 0x10 + index * 0x10;
+            let (Some(data), Some(span)) = (u32_at(record), u32_at(record + 8)) else {
+                break;
+            };
+            let data = data << 8;
+            if data < end && start < data + span {
+                first.get_or_insert(index);
+                hits += 1;
+            }
+        }
+        (first, hits)
     }
 
     fn open(&mut self) -> u64 {
@@ -304,6 +330,13 @@ impl VirtualFile {
             }
         }
         *position = end;
+        if self.read_log {
+            let (first, hits) = self.entries_in(start, end);
+            let first = first.map_or_else(|| "none".to_string(), |index| index.to_string());
+            log::write_global(format!(
+                "read handle={handle} offset=0x{start:x} bytes={read} first_entry={first} entries={hits}"
+            ));
+        }
         1
     }
 

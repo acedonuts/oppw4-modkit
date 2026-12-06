@@ -22,7 +22,7 @@ OPPW4 modkit is a plugin for One Piece: Pirate Warriors 4. It extends Glubus' `m
 
 1. Put `dinput8.dll` in the game folder, next to `OPPW4.exe`.
 2. On Linux or Steam Deck, set the Steam launch options to `WINEDLLOVERRIDES="dinput8=n,b" %command%`.
-3. Remove these old plugin folders if you have them:
+3. Delete these old plugin folders if you have them:
    - `plugins/moveset_patcher/`
    - `plugins/skin_patcher/`
    - the Community Moveset Plugin folder, which contains `moveset_patcher.dll`
@@ -32,7 +32,8 @@ OPPW4 modkit is a plugin for One Piece: Pirate Warriors 4. It extends Glubus' `m
 ## Mod settings
 
 Some mods have settings. For a folder mod, the modkit writes a `settings.toml` file into the mod folder with the
-default values. Change a value in that file, then restart the game. A zip mod can include its own `settings.toml`.
+default values. To change a value, edit that file. Then restart the game. A zip mod can include its own
+`settings.toml`.
 
 Steam launch options can override a setting:
 
@@ -43,9 +44,9 @@ For example, `%command% stage_levels.level=25` sets `level` to 25 for the mod `s
 variable with the setting name also works.
 
 The modkit uses the first value it finds in this order: `mod_id.name`, `name`, the environment variable, then
-`settings.toml`. Launch options do not change `settings.toml`. The modkit writes each bad value to its log. A bad
-launch option is ignored, and the setting keeps its value from `settings.toml`. A bad value in `settings.toml` uses
-the default.
+`settings.toml`. Launch options do not change `settings.toml`. The modkit writes each bad value to its log. The modkit
+ignores a bad launch option, and the setting keeps its value from `settings.toml`. A bad value in `settings.toml`
+uses the default.
 
 ## For mod authors
 

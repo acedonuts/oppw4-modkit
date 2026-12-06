@@ -1,5 +1,6 @@
 [workspace]
 members = ["plugins/oppw4_modkit", "crates/oppw4-modkit", "crates/oppw4-modkit-cli"]
+default-members = ["crates/oppw4-modkit", "crates/oppw4-modkit-cli"]
 resolver = "2"
 
 [workspace.package]

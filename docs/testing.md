@@ -42,3 +42,12 @@ CLI tests, in `crates/oppw4-modkit-cli/tests/`:
 | `convert.rs` | made-up full-entry mods converted and proved, and the refusals. With `OPPW4_LINKDATA_A`, every fixture's `--single` build, converted or refused with a reason. |
 | `golden.rs` | the Luffy and Mihawk fixtures built with `--single`, and the split layout, against the Python builders' mods |
 | `patch.rs` | the Luffy and Mihawk fixtures built with `--patch` and applied, against the full-copy mods, the rows layout, and the refusals |
+
+Plugin tests, in `plugins/oppw4_modkit/src/`, build only for Windows, because the loader's `plugin-sdk` needs `toml`
+on Windows only. Run them on the Windows target, with Wine as the test runner:
+
+```
+cargo test --target x86_64-pc-windows-gnu -p oppw4-modkit-plugin
+```
+
+A plain `cargo test` in this workspace runs the library and CLI tests and skips the plugin.

@@ -1,6 +1,6 @@
 # OPPW4 modkit
 
-OPPW4 modkit is a plugin for One Piece: Pirate Warriors 4. It extends Glubus' `moveset_patcher` and includes Glubus'
+OPPW4 modkit is a plugin for One Piece: Pirate Warriors 4. It extends Glubus' `moveset_patcher` and includes their
 `skin_patcher`.
 
 ## Features
@@ -10,7 +10,7 @@ OPPW4 modkit is a plugin for One Piece: Pirate Warriors 4. It extends Glubus' `m
 - Extra costume slots (experimental)
 - Mod settings, which Steam launch options can override
 - Enemy level and stage script edits
-- Model parts that show only during specified moves
+- Model parts that show only during the moves you list
 
 ## Requirements
 
@@ -44,19 +44,20 @@ For example, `%command% stage_levels.level=25` sets `level` to 25 for the mod `s
 variable with the setting name also works.
 
 The modkit uses the first value it finds in this order: `mod_id.name`, `name`, the environment variable, then
-`settings.toml`. Launch options do not change `settings.toml`. The modkit writes each bad value to its log. The modkit
-ignores a bad launch option, and the setting keeps its value from `settings.toml`. A bad value in `settings.toml`
-uses the default.
+`settings.toml`. Launch options do not change `settings.toml`.
+
+Every bad value goes into the log. A bad launch option changes nothing, so the setting keeps its value from
+`settings.toml`. A bad value in `settings.toml` gives the setting its default.
 
 ## For mod authors
 
-New mods use `plugins = ["oppw4_modkit"]` in `mod.toml` and `require("oppw4_modkit")` in Lua. Mods that use
-`moveset_patcher` or `skin_patcher` still load.
+New mods use `plugins = ["oppw4_modkit"]` in `mod.toml` and `require("oppw4_modkit")` in Lua. Older mods that
+name `moveset_patcher` or `skin_patcher` still load.
 
 The modkit refuses `keep_higher` in `[[shared.stage_level]]`. Version 0.5.0 accepted it.
 
-The [documentation](docs/README.md) describes the recipe format, settings, enemy levels, stage scripts, model parts
-and the limits of each edit.
+The [documentation](docs/README.md) describes the recipe format, settings, enemy levels, stage scripts and the
+limits of each edit.
 
 ## Crash reports
 

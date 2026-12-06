@@ -1,67 +1,64 @@
 # OPPW4 modkit
 
-OPPW4 modkit is a plugin for One Piece: Pirate Warriors 4. It replaces Glubus' `moveset_patcher` and `skin_patcher`.
-Mods made for either one still load.
+OPPW4 modkit replaces Glubus' `moveset_patcher` and `skin_patcher` for One Piece: Pirate Warriors 4 while maintaining
+compatibility with existing mods.
 
 ## Features
 
-- Moveset and effect edits for one character, with no change to other characters that use the same data
-- Mods that edit the same character can load together
-- Extra costume slots (experimental)
-- Mod settings, which Steam launch options can override
-- Enemy level and stage script edits
-- Model parts that show only during the moves you list
-
-## Requirements
-
-- The Steam version of OPPW4, build `21009213`
-- [Glubus' modloader](https://github.com/Glubus/oppw4-modloader)
-- `dinput8.dll` from [Glubus' patcher v0.2.1](https://github.com/Glubus/oppw4-patcher/releases)
+- Per-character moveset and effect edits, including shared data
+- Support for multiple moveset mods affecting the same character
+- Additional costume slots (experimental)
+- Configurable mod settings
+- Enemy level and stage script editing
+- Model part visibility by move
 
 ## Installation
 
-1. Put `dinput8.dll` in the game folder, next to `OPPW4.exe`.
-2. On Linux or Steam Deck, set the Steam launch options to `WINEDLLOVERRIDES="dinput8=n,b" %command%`.
-3. Delete these old plugin folders if you have them:
+Requires Steam build `21009213`, [Glubus' modloader](https://github.com/Glubus/oppw4-modloader) and
+[Glubus' patcher v0.2.1](https://github.com/Glubus/oppw4-patcher/releases).
+
+1. Place `dinput8.dll` from the patcher release next to `OPPW4.exe`.
+2. Delete any existing moveset and skin patcher plugin folders:
    - `plugins/moveset_patcher/`
    - `plugins/skin_patcher/`
-   - the Community Moveset Plugin folder, which contains `moveset_patcher.dll`
-4. Download the [latest release](https://github.com/acedonuts/oppw4-modkit/releases/latest).
-5. Extract it into the game folder, next to `OPPW4.exe`.
+   - Community Moveset Plugin (contains `moveset_patcher.dll`)
+3. Extract the [latest release](https://github.com/acedonuts/oppw4-modkit/releases/latest) into the game folder.
+
+Linux/Steam Deck launch options: `WINEDLLOVERRIDES="dinput8=n,b" %command%`
 
 ## Mod settings
 
-Some mods have settings. When a folder mod has no `settings.toml`, the modkit writes one into the mod folder with the
-default values. To change a value, edit that file. Then restart the game. A zip mod can include its own
-`settings.toml`.
+For mods installed as folders, the modkit generates `settings.toml` with the default values if needed. ZIP mods can
+include their own `settings.toml`.
 
-Steam launch options can override a setting:
+Edit `settings.toml` in the mod folder and restart the game.
 
-- `name=value` sets the value for every mod that has that setting.
-- `mod_id.name=value` sets the value for one mod.
+### Launch options
 
-For example, `%command% stage_levels.level=25` sets `level` to 25 for the mod `stage_levels`. An environment
-variable with the setting name also works.
+- `name=value`: Set a value for every mod with that setting.
+- `mod_id.name=value`: Set a value for one mod.
 
-The modkit uses the first value it finds in this order: `mod_id.name`, `name`, the environment variable, then
-`settings.toml`. Launch options do not change `settings.toml`.
+Example: `%command% stage_levels.level=25`
 
-Every bad value goes into the log. A bad launch option changes nothing, so the setting keeps its value from
-`settings.toml`. A bad value in `settings.toml` gives the setting its default.
+Environment variables with matching setting names also work.
+
+Priority: `mod_id.name` > `name` > environment variable > `settings.toml`.
+
+Launch options do not modify the settings file. Invalid launch options fall back to the file value, and invalid file
+values fall back to the default. The modkit logs invalid values.
 
 ## For mod authors
 
-New mods use `plugins = ["oppw4_modkit"]` in `mod.toml` and `require("oppw4_modkit")` in Lua.
+For new mods:
 
-The modkit refuses `keep_higher` in `[[shared.stage_level]]`. Version 0.5.0 accepted it.
+- `mod.toml`: `plugins = ["oppw4_modkit"]`
+- Lua: `require("oppw4_modkit")`
 
-The [documentation](docs/README.md) describes the recipe format, settings, enemy levels, stage scripts and the
-limits of each edit.
+Mod authoring documentation is in progress.
 
 ## Crash reports
 
-After some crashes, the modkit writes `plugins/oppw4_modkit/logs/crash-<time>.txt`. If that file exists, attach it to
-your crash report.
+Attach `plugins/oppw4_modkit/logs/crash-<time>.txt` when reporting a crash, if available.
 
 ## Uninstallation
 

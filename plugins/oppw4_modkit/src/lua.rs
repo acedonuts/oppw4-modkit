@@ -126,7 +126,7 @@ fn patch(lua: &Lua, path: String) -> mlua::Result<()> {
         return Ok(());
     }
     let queued = state::with_mut(|state| state.queue_recipe(recipe))
-        .ok_or_else(|| mlua::Error::external("moveset_patcher state is not initialized"))?;
+        .ok_or_else(|| mlua::Error::external("oppw4_modkit state is not initialized"))?;
     log::write_global(format!(
         "moveset edits queued mod={mod_id} recipe={id} file={path} queued={queued}"
     ));
@@ -192,7 +192,7 @@ fn replace_movesets(lua: &Lua, (character, moveset): (Table, Table)) -> mlua::Re
     let warning = state::with_mut(|state| {
         state.set_entry_patch(entry as usize, payload.as_bytes().to_vec(), &mod_id)
     })
-    .ok_or_else(|| mlua::Error::external("moveset_patcher state is not initialized"))?;
+    .ok_or_else(|| mlua::Error::external("oppw4_modkit state is not initialized"))?;
     if let Some(warning) = warning {
         log::write_global(warning);
     }
@@ -643,7 +643,7 @@ when = [{ setting = "toggle", is = false }, { setting = "level", at_most = 12 }]
         assert_eq!(recipe.shared.stage_level.len(), 1);
         assert!(recipe.shared.stage_level[0].when.as_ref().unwrap().conditions()[0].above == Some(12));
         let (recipe, read, lines) = run("is-bad", "level = 10\ntoggle = 3\n", &[]);
-        assert!(read.iter().any(|line| line.contains("toggle = 3 is not true or false, using the default true")), "{read:?}");
+        assert!(read.iter().any(|line| line.contains("toggle = 3 is not true/false, on/off or 1/0, using the default true")), "{read:?}");
         assert_eq!(recipe.settings["toggle"], 1);
         assert_eq!(recipe.shared.stage_level.len(), 0);
         assert!(lines.contains(&"shared.stage_level block switched off: when setting toggle is true".to_string()), "{lines:?}");

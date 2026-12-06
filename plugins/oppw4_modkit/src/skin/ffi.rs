@@ -65,7 +65,7 @@ pub fn register_replacements(
     };
     let registered = super::register_file_provider(api, &provider);
     log::write_line(format!(
-        "skin_patcher file provider result={registered} replacements={count}"
+        "oppw4_modkit skin file provider result={registered} replacements={count}"
     ));
     registered
 }

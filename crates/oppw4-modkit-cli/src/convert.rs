@@ -1,5 +1,5 @@
 //! Full-entry mod -> edits-only (patch layout) mod. Reads the payloads a full-entry mod hands the
-//! moveset_patcher (a `moveset_file` Lua table, `payload_hex` strings in `mod.lua`, and the `[[row]]`
+//! oppw4_modkit plugin (a `moveset_file` Lua table, `payload_hex` strings in `mod.lua`, and the `[[row]]`
 //! blocks of an `edits.toml` it already patches), expresses each changed entry with the existing
 //! recipe ops and row patches, and proves the result: `build::apply` on the emitted `edits.toml`
 //! must give every entry the original mod gives, byte for byte.
@@ -226,7 +226,7 @@ fn parse_lua_literal(text: &str) -> Result<Value, String> {
     Ok(value)
 }
 
-// ------------------------------------------------- payload, as moveset_patcher builds it
+// ------------------------------------------------- payload, as oppw4_modkit builds it
 
 fn parse_word_text(text: &str) -> Result<u32, String> {
     let trimmed = text.trim();
@@ -1080,7 +1080,7 @@ fn emit_moveset(
             refusals.push(refuse(
                 section,
                 Some(index),
-                "deleted; no op removes a record".to_string(),
+                "deleted; convert emits no delete".to_string(),
             ));
         }
         for &(index, to) in &diff.moved {

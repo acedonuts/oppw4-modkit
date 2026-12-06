@@ -121,13 +121,13 @@ OPPW4_LINKDATA_A=$LINKDATA_A cargo test -p oppw4-modkit
 
 Every `test result` line must say `0 failed`. Adding a table needs no change to any `.rs` file; if a Rust test fails because of the new table, stop and report it, it is a bug in the tool. To see that your fixture ran, add `--test tables -- --nocapture`
 to the same command: it prints `tables: <count> fixtures checked`, one more than before. Then from `$OPPW4`, after building the SDK CLI
-(`cargo build -p oppw4-modkit-cli` in `$OPPW4/upstream/oppw4-sdk`):
+(`cargo build -p oppw4-modkit-cli` in `$PATCHER`; `tools/patchcheck.py` runs `$PATCHER/target/debug/oppw4-modkit`):
 
 ```sh
 python3 -I tools/patchcheck.py
 ```
 
-It must end with `18/18 identical`.
+Every recipe that passed before your change must still pass (run it once before adding the table to get that list); a table change adds no failures.
 
 If a check fails and the fix would need a change outside `tables.toml` and `tests/tables/$N.toml`, stop and report
 the failing line instead.

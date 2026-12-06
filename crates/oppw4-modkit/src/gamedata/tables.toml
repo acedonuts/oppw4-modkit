@@ -319,3 +319,158 @@ entry = 3364
 name = "effect_display_names"
 kind = "names"
 ops = ["name_add"]
+
+# Survey-proved tables: written by the oppw4 repo's tools/register_tables.py, which replaces everything from this line to the end of the file on each run.
+
+[[table]]
+entry = 3686
+name = "entry_3686"
+header = 16
+count = "word0"
+row_size = 48
+key = ["row"]
+ops = ["replace"]
+
+[[table]]
+entry = 3687
+name = "entry_3687"
+header = 16
+count = "word0"
+row_size = 48
+key = ["row"]
+ops = ["replace"]
+
+[[table]]
+entry = 3688
+name = "entry_3688"
+header = 16
+count = "word0"
+row_size = 48
+key = ["row"]
+ops = ["replace"]
+
+[[table]]
+entry = 3690
+name = "entry_3690"
+header = 16
+count = "word0"
+row_size = 48
+key = ["row"]
+ops = ["replace"]
+
+[[table]]
+entry = 3691
+name = "entry_3691"
+header = 16
+count = "word0"
+row_size = 48
+key = ["row"]
+ops = ["replace"]
+
+[[table]]
+entry = 3692
+name = "entry_3692"
+header = 16
+count = "word0"
+row_size = 48
+key = ["row"]
+ops = ["replace"]
+
+[[table]]
+entry = 3693
+name = "entry_3693"
+header = 16
+count = "word0"
+row_size = 48
+key = ["row"]
+ops = ["replace"]
+
+[[table]]
+entry = 3695
+name = "entry_3695"
+header = 16
+count = "word0"
+row_size = 48
+key = ["row"]
+ops = ["replace"]
+
+[[table]]
+entry = 3696
+name = "entry_3696"
+header = 16
+count = "word0"
+row_size = 48
+key = ["row"]
+ops = ["replace"]
+
+[[table]]
+entry = 3697
+name = "entry_3697"
+header = 16
+count = "word0"
+row_size = 48
+key = ["row"]
+ops = ["replace"]
+
+[[table]]
+entry = 3699
+name = "entry_3699"
+header = 16
+count = "word0"
+row_size = 48
+key = ["row"]
+ops = ["replace"]
+
+[[table]]
+entry = 3700
+name = "entry_3700"
+header = 16
+count = "word0"
+row_size = 48
+key = ["row"]
+ops = ["replace"]
+
+[[table]]
+entry = 3701
+name = "entry_3701"
+header = 16
+count = "word0"
+row_size = 48
+key = ["row"]
+ops = ["replace"]
+
+[[table]]
+entry = 3702
+name = "entry_3702"
+header = 16
+count = "word0"
+row_size = 48
+key = ["row"]
+ops = ["replace"]
+
+[[table]]
+entry = 3703
+name = "entry_3703"
+header = 16
+count = "word0"
+row_size = 48
+key = ["row"]
+ops = ["replace"]
+
+[[table]]
+entry = 3704
+name = "entry_3704"
+header = 16
+count = "word0"
+row_size = 48
+key = ["row"]
+ops = ["replace"]
+
+[[table]]
+entry = 3705
+name = "entry_3705"
+header = 16
+count = "word0"
+row_size = 48
+key = ["row"]
+ops = ["replace"]

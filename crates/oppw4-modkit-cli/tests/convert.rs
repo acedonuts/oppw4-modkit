@@ -199,7 +199,7 @@ fn a_deleted_record_is_refused() {
         .collect::<Vec<_>>()
         .join("\n");
     assert!(
-        text.contains("entry 69 section 2 record 1: deleted; no op removes a record"),
+        text.contains("entry 69 section 2 record 1: deleted; convert emits no delete"),
         "{text}"
     );
 }

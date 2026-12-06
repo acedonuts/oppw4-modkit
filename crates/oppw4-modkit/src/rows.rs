@@ -338,6 +338,9 @@ fn words_of(table: usize, layout: &TableSpec, values: &BTreeMap<String, u32>) ->
 #[derive(Default)]
 struct Checked {
     words: BTreeMap<(usize, usize, usize), u32>,
+    /// Every value set on a word, with its block's `when`; two values may share a word only when
+    /// their `when`s exclude each other ([`When::excludes`]). `words` keeps the first value.
+    word_whens: BTreeMap<(usize, usize, usize), Vec<(u32, Option<When>)>>,
     deletes: BTreeSet<(usize, usize)>,
     keyed_adds: BTreeMap<(usize, (u32, u32)), Vec<u32>>,
     group_adds: Vec<(usize, Vec<u32>)>,
@@ -345,6 +348,8 @@ struct Checked {
     tables: BTreeSet<usize>,
     rows: usize,
     slots: Vec<(usize, Slot, Value)>,
+    /// Every value set on a slot, with its block's `when`, as `word_whens` for row words.
+    slot_whens: Vec<(usize, Slot, Value, Option<When>)>,
     written: Vec<Written>,
 }
 
@@ -457,10 +462,13 @@ fn check_mod(
                 added: None,
             });
             for (slot, value) in found {
-                if let Some((_, _, old)) = checked.slots.iter().find(|(st, s, _)| *st == t && *s == slot) {
-                    if *old != value {
-                        return Err(format!("table {t} {}: set twice in this mod", shapes::describe(layout, &slot)));
-                    }
+                if checked.slot_whens.iter().any(|(st, s, old, when)| {
+                    *st == t && *s == slot && *old != value && !When::excludes(when.as_ref(), patch.when.as_ref())
+                }) {
+                    return Err(format!("table {t} {}: set twice in this mod", shapes::describe(layout, &slot)));
+                }
+                checked.slot_whens.push((t, slot.clone(), value.clone(), patch.when.clone()));
+                if checked.slots.iter().any(|(st, s, _)| *st == t && *s == slot) {
                     continue;
                 }
                 checked.slots.push((t, slot, value));
@@ -510,11 +518,12 @@ fn check_mod(
                     if !was.contains_key(&word) && patch.was_row.is_none() {
                         return Err(format!("table {t} key {key}: w{word} is set without its was value"));
                     }
-                    if let Some(old) = checked.words.insert((t, at, word), value) {
-                        if old != value {
-                            return Err(format!("table {t} key {key} w{word}: set twice in this mod"));
-                        }
+                    let seen = checked.word_whens.entry((t, at, word)).or_default();
+                    if seen.iter().any(|(old, when)| *old != value && !When::excludes(when.as_ref(), patch.when.as_ref())) {
+                        return Err(format!("table {t} key {key} w{word}: set twice in this mod"));
                     }
+                    seen.push((value, patch.when.clone()));
+                    checked.words.entry((t, at, word)).or_insert(value);
                 }
             }
             Op::Delete => {

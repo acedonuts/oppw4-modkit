@@ -398,7 +398,7 @@ fn apply_legacy(linkdata: &LinkData, recipes: &[&Recipe]) -> Legacy {
     };
     let mut remaining: Vec<&Recipe> = recipes.to_vec();
     while !remaining.is_empty() {
-        let refuse: BTreeSet<String> = match build_parts(linkdata, &remaining, true) {
+        let refuse: BTreeSet<String> = match build_parts(linkdata, &remaining, true, true) {
             Ok(built) => {
                 legacy.report = built.report;
                 legacy.notes = built.notes;
@@ -446,7 +446,7 @@ fn check_vanilla(
     for entry in recipe.entries_read() {
         let Some(expected) = recipe.vanilla_crc(entry) else {
             return Err(format!(
-                "no [vanilla] CRC for entry {entry}; build the mod with moveset-tool --patch"
+                "no [vanilla] CRC for entry {entry}; build the mod with oppw4-modkit build --patch"
             ));
         };
         let actual = crcs
@@ -607,7 +607,14 @@ struct Built<'a> {
     notes: Vec<String>,
 }
 
-fn build_parts<'a>(linkdata: &LinkData, sorted: &[&'a Recipe], merge: bool) -> Result<Built<'a>, BuildError> {
+/// `merge` merges shared-table edits as `apply` does; `merge_movesets` replays every recipe's
+/// moveset ops onto one entry instead of refusing two recipes on one moveset.
+fn build_parts<'a>(
+    linkdata: &LinkData,
+    sorted: &[&'a Recipe],
+    merge: bool,
+    merge_movesets: bool,
+) -> Result<Built<'a>, BuildError> {
     for pair in sorted.windows(2) {
         if pair[0].info.id == pair[1].info.id {
             return Err(BuildError::Conflict {
@@ -625,7 +632,7 @@ fn build_parts<'a>(linkdata: &LinkData, sorted: &[&'a Recipe], merge: bool) -> R
     for recipe in sorted {
         let id = recipe.info.id.as_str();
         for (index, spec) in recipe.movesets().enumerate() {
-            if merge {
+            if merge_movesets {
                 let built = build_moveset(linkdata, id, spec, &mut report).map_err(recipe_error(id))?;
                 if !merged.contains_key(&spec.entry) {
                     let vanilla = Moveset::parse(&linkdata.entry(spec.entry).map_err(recipe_error(id))?)
@@ -888,7 +895,7 @@ pub fn build(
 fn check_patch(linkdata: &LinkData, recipes: &[Recipe]) -> Result<Vec<String>, BuildError> {
     let switched: Vec<Recipe> = recipes.iter().map(|recipe| recipe.switched(false)).collect();
     let sorted = sorted_checked(linkdata, &switched).map_err(BuildError::Other)?;
-    Ok(build_parts(linkdata, &sorted, false)?.report)
+    Ok(build_parts(linkdata, &sorted, false, true)?.report)
 }
 
 /// The `(recipe index, setting)` pairs that are on and whose turning off makes `message` go away.
@@ -968,7 +975,7 @@ fn build_switched(
         shared,
         mut report,
         ..
-    } = build_parts(linkdata, &sorted, false).map_err(|error| error.to_string())?;
+    } = build_parts(linkdata, &sorted, false, false).map_err(|error| error.to_string())?;
     let row_edits = if config.layout == Layout::Rows {
         recipe_rows(linkdata, &sorted).map_err(|error| error.to_string())?
     } else {
@@ -1227,7 +1234,7 @@ fn recipe_rows<'a>(
         if !recipe.shared.costume_add.is_empty() {
             return Err(BuildError::Recipe {
                 id: id.to_string(),
-                message: format!("{id}: [[shared.costume_add]] has no [[row]] form (entry 3 is not a row table); build it with --patch"),
+                message: format!("{id}: [[shared.costume_add]] is not built as [[row]] patches; build it with --patch"),
             });
         }
         let shared = build_shared(linkdata, &[recipe], &mut Vec::new(), false, &mut Vec::new())?;
@@ -1266,7 +1273,7 @@ fn toml_text(text: &str) -> String {
 }
 
 fn build_patch(linkdata: &LinkData, sorted: &[&Recipe]) -> Result<BuildResult, BuildError> {
-    let Built { report, .. } = build_parts(linkdata, sorted, false)?;
+    let Built { report, .. } = build_parts(linkdata, sorted, false, true)?;
     patch_mods(linkdata, sorted, report)
 }
 
@@ -2619,7 +2626,7 @@ fn build_costumes(
                 category_flags(vanilla, row.category).map_err(|error| fail(format!("{id}: {error}")))?;
             if row.prompt_off != 0 || category_flags & 1 == 0 {
                 report.push(format!(
-                    "warning: {id}: entry 3 actor {actor} is skipped by the costume prompt (row +0x4c {}, category {} flags 0x{category_flags:x}); the costume is listed but the prompt may not offer it",
+                    "warning: {id}: entry 3 actor {actor} is skipped by the costume prompt (row +0x3c {}, category {} flags 0x{category_flags:x}); the costume is listed but the prompt may not offer it",
                     row.prompt_off, row.category
                 ));
             }

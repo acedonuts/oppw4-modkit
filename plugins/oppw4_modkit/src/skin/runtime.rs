@@ -22,11 +22,11 @@ const ARCHIVES: [&str; 8] = [
 
 pub fn initialize(api: &Oppw4PluginApi) -> i32 {
     let Some(game_root) = game_root(api) else {
-        log::write_line("skin_patcher: missing game_root");
+        log::write_line("oppw4_modkit: missing game_root");
         return -3;
     };
     let Some(mods_root) = plugin_mods_root(api) else {
-        log::write_line("skin_patcher: missing plugin mods root");
+        log::write_line("oppw4_modkit: missing plugin mods root");
         return -4;
     };
     let paths = RuntimePaths::from_roots(game_root, mods_root);
@@ -46,7 +46,7 @@ pub fn initialize(api: &Oppw4PluginApi) -> i32 {
     let replacement_count = replacements.len();
     let registered = ffi::register_replacements(api, &plugin_id, replacements, served_indexes);
     log::write_line(format!(
-        "skin_patcher registered replacements result={registered} count={}",
+        "oppw4_modkit registered skin replacements result={registered} count={}",
         replacement_count
     ));
     if registered < 0 {

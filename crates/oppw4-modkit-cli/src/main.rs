@@ -24,21 +24,21 @@ const DEFAULT_SHARED_ID: &str = "oppw4_shared_tables";
 fn usage() -> String {
     format!(
         "usage:
-  moveset-tool dump {DUMP_USAGE}
-  moveset-tool view <LINKDATA_A.BIN> <0|3|17|19|50|67> [--where field=value]... [--json]
-  moveset-tool build --linkdata <vanilla LINKDATA_A.BIN> --out <dir> [--single|--patch|--shared-mod [--shared-id id]] [--dry-run] [--allow-unresolved] <recipe.toml>...
-  moveset-tool check --linkdata <LINKDATA_A.BIN> [--payload entry:file]... (all | <entry id> | <recipe.toml>)...
-  moveset-tool ids <LINKDATA_A.BIN> [id]... [--free-from id [--count n] [--step n]]
-  moveset-tool convert --linkdata <vanilla LINKDATA_A.BIN> (--report | --out <dir>) [--entry n] [--register-on name] <mod dir>
-  moveset-tool apply --linkdata <vanilla LINKDATA_A.BIN> [--out <dir>] [--set [mod_id.]name=value]... <edits.toml>...
+  oppw4-modkit dump {DUMP_USAGE}
+  oppw4-modkit view <LINKDATA_A.BIN> <0|3|17|19|50|67> [--where field=value]... [--json]
+  oppw4-modkit build --linkdata <vanilla LINKDATA_A.BIN> --out <dir> [--single|--patch|--shared-mod [--shared-id id]] [--dry-run] [--allow-unresolved] <recipe.toml>...
+  oppw4-modkit check --linkdata <LINKDATA_A.BIN> [--payload entry:file]... (all | <entry id> | <recipe.toml>)...
+  oppw4-modkit ids <LINKDATA_A.BIN> [id]... [--free-from id [--count n] [--step n]]
+  oppw4-modkit convert --linkdata <vanilla LINKDATA_A.BIN> (--report | --out <dir>) [--entry n] [--register-on name] <mod dir>
+  oppw4-modkit apply --linkdata <vanilla LINKDATA_A.BIN> [--out <dir>] [--set [mod_id.]name=value]... <edits.toml>...
 
 dump    one entry as json, hex or raw bytes
 view    entry 0 (skills), 3 (costume lists), 17 (growth maps), 19 (the skill table), 50 (skill
         effect values) or 67 (form groups) with named fields
 build   recipes -> one mod per recipe: its moveset plus its shared-table edits as [[row]] patches
-        in its own edits.toml, merged by moveset_patcher at load (--shared-mod: the old layout, one mod
-        per character plus one shared mod for entries 0, 17, 59-64 and 67; --single: one recipe -> one self-contained mod; --patch: one mod per recipe holding only
-        its edits plus the CRCs of the vanilla entries they read, applied by moveset_patcher at load);
+        in its own edits.toml, merged by oppw4_modkit at load (--shared-mod: the old layout, one mod
+        per character plus one shared mod for the shared tables; --single: one recipe -> one self-contained mod; --patch: one mod per recipe holding only
+        its edits plus the CRCs of the vanilla entries they read, applied by oppw4_modkit at load);
         shared mod id defaults to {DEFAULT_SHARED_ID}; each recipe's applied movesets then go through
         the link check, and a finding fails the build unless --allow-unresolved
 check   link check (and each recipe's [[row]] edits, as apply checks them): rows naming a move with no section 1 record, an owner that is neither a move nor a

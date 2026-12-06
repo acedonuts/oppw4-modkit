@@ -176,12 +176,12 @@ fn keep_levels(missions: &str) -> String {
 fn a_bool_setting_reads_true_or_false() {
     let mut recipe = recipe(&keep_levels("missions = [1]")).unwrap();
     assert_eq!(recipe.settings["toggle"], 0);
-    assert!(recipe.settings_text().contains("# Toggle\n# true or false, default false\ntoggle = false\n"));
+    assert!(recipe.settings_text().contains("# Toggle\n# true or false (also on/off, 1/0), default false\ntoggle = false\n"));
     assert!(recipe.apply_settings("toggle = true\n").is_empty());
     assert_eq!(recipe.settings["toggle"], 1);
     let mut bad = self::recipe(&keep_levels("missions = [1]")).unwrap();
-    let problems = bad.apply_settings("toggle = 1\n");
-    assert_eq!(problems, vec!["settings.toml: toggle = 1 is not true or false, using the default false".to_string()]);
+    let problems = bad.apply_settings("toggle = 2\n");
+    assert_eq!(problems, vec!["settings.toml: toggle = 2 is not true/false, on/off or 1/0, using the default false".to_string()]);
     assert_eq!(bad.settings["toggle"], 0);
     assert!(bad.switch_off().is_empty());
     assert_eq!(bad.shared.stage_level.len(), 1);
@@ -314,7 +314,7 @@ fn a_bad_launch_value_is_logged_and_the_file_value_kept() {
     assert_eq!(recipe.settings["level"], 7);
     assert_eq!(recipe.settings["toggle"], 0);
     assert_eq!(lines.len(), 2, "{lines:?}");
-    assert!(lines[0].contains("is not true or false") || lines[1].contains("is not true or false"), "{lines:?}");
+    assert!(lines[0].contains("is not true/false, on/off or 1/0") || lines[1].contains("is not true/false, on/off or 1/0"), "{lines:?}");
     assert!(lines.iter().any(|line| line.contains("level = 31 is not a whole number from 1 to 30")), "{lines:?}");
     assert!(!recipe.changes_nothing());
 }
@@ -367,3 +367,30 @@ fn a_switched_off_stage_level_mod_leaves_the_other_mods_level() {
     assert!(one_off.refused.is_empty(), "{:?}", one_off.refused);
     assert_eq!(mission_rows(&one_off.entries[&6], 1), vec![4; 4]);
 }
+
+#[test]
+fn a_bool_setting_takes_on_off_and_1_0() {
+    for (text, want) in [
+        ("toggle = on\n", 1), ("toggle = OFF # off for now\n", 0), ("toggle = 1\n", 1), ("toggle = 0\n", 0),
+        ("toggle = \"on\"\n", 1), ("toggle = \"0\"\n", 0), ("toggle = true\n", 1),
+    ] {
+        let mut recipe = recipe(&keep_levels("missions = [1]")).unwrap();
+        recipe.settings.insert("toggle".to_string(), 1 - want);
+        assert!(recipe.apply_settings(text).is_empty(), "{text}");
+        assert_eq!(recipe.settings["toggle"], want, "{text}");
+    }
+    let mut recipe = recipe(&keep_levels("missions = [1]")).unwrap();
+    assert!(recipe.apply_settings("level = 9\ntoggle = on\n").is_empty());
+    assert_eq!((recipe.settings["level"], recipe.settings["toggle"]), (9, 1));
+}
+
+#[test]
+fn a_launch_option_takes_on_off_and_1_0_for_a_bool_setting() {
+    for (word, want) in [("toggle=on", 1), ("toggle=1", 1), ("toggle=Off", 0), ("toggle=0", 0)] {
+        let mut recipe = recipe(&format!("{FLAG}{}", levels("missions = [1]"))).unwrap();
+        recipe.settings.insert("toggle".to_string(), 1 - want);
+        let lines = recipe.apply_launch_overrides("levels", &words(&[word]), |_| None);
+        assert_eq!(recipe.settings["toggle"], want, "{word}: {lines:?}");
+    }
+}
+

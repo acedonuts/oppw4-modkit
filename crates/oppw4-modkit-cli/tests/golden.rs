@@ -36,6 +36,24 @@ fn inputs(test: &str) -> Option<(LinkData, PathBuf)> {
     }
 }
 
+/// The Python builds name the plugin `moveset_patcher`; map only the plugin-name positions so
+/// payloads still compare byte for byte.
+fn as_old_plugin_name(name: &str, bytes: &[u8]) -> Vec<u8> {
+    if name != "mod.lua" && name != "mod.toml" {
+        return bytes.to_vec();
+    }
+    let text = String::from_utf8(bytes.to_vec()).unwrap();
+    text.replace(
+        "local oppw4_modkit = require(\"oppw4_modkit\")",
+        "local moveset_patcher = require(\"moveset_patcher\")",
+    )
+    .replace("require(\"oppw4_modkit\")", "require(\"moveset_patcher\")")
+    .replace("oppw4_modkit.moveset_file(", "moveset_patcher.moveset_file(")
+    .replace("oppw4_modkit.moveset(", "moveset_patcher.moveset(")
+    .replace("plugins = [\"oppw4_modkit\"]", "plugins = [\"moveset_patcher\"]")
+    .into_bytes()
+}
+
 fn is_mod_file(name: &str) -> bool {
     name.ends_with(".lua") || name.ends_with(".bin") || name == "mod.toml"
 }
@@ -67,7 +85,7 @@ fn check_single(id: &str, fixture_id: &str) {
     for (name, bytes) in &built.files {
         let want = fs::read(dir.join(name)).unwrap();
         assert!(
-            *bytes == want,
+            as_old_plugin_name(name, bytes) == want,
             "{id}/{name}: differs from {}",
             dir.join(name).display()
         );
@@ -121,7 +139,7 @@ fn split_layout_carries_the_same_payloads() {
             };
             if golden_file.exists() {
                 assert!(
-                    *bytes == fs::read(&golden_file).unwrap(),
+                    as_old_plugin_name(name, bytes) == fs::read(&golden_file).unwrap(),
                     "{}/{name}",
                     module.id
                 );

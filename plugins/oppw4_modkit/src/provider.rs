@@ -27,7 +27,7 @@ pub(crate) fn register(host: HostApi<'_>) -> i32 {
     };
     log::write(
         host,
-        format!("moveset_patcher file provider result={result}"),
+        format!("oppw4_modkit file provider result={result}"),
     );
     result
 }
@@ -47,20 +47,20 @@ pub(crate) unsafe extern "system" fn provider_open_path(
     match state::with_mut(|state| state.open()) {
         Some(Ok(Some(handle))) => {
             log::write_global(format!(
-                "moveset_patcher virtual LINKDATA_A opened path={path} handle={handle}"
+                "oppw4_modkit virtual LINKDATA_A opened path={path} handle={handle}"
             ));
             *out_handle = handle;
             1
         }
         Some(Ok(None)) => {
             log::write_global(format!(
-                "moveset_patcher LINKDATA_A pass-through no patches path={path}"
+                "oppw4_modkit LINKDATA_A pass-through no patches path={path}"
             ));
             0
         }
         Some(Err(error)) => {
             log::write_global(format!(
-                "moveset_patcher LINKDATA_A virtual open failed path={path} error={error}"
+                "oppw4_modkit LINKDATA_A virtual open failed path={path} error={error}"
             ));
             0
         }

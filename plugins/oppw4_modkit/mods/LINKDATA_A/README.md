@@ -13,9 +13,9 @@ The file content must be the raw inflated entry payload, not a full LINKDATA_A.B
 Lua mods can also register movesets without editing the game file on disk:
 
 ```lua
-local moveset_patcher = require("moveset_patcher")
+local oppw4_modkit = require("oppw4_modkit")
 
-local garp_moveset = moveset_patcher.moveset({
+local garp_moveset = oppw4_modkit.moveset({
   payload_file = "0247.hex",
 })
 
@@ -27,7 +27,7 @@ fields are still raw u32 words until the format is fully named, but this is
 easier to diff/edit than a giant binary blob:
 
 ```lua
-local garp_moveset = moveset_patcher.moveset({
+local garp_moveset = oppw4_modkit.moveset({
   section_count = 18,
   sections = {
     {

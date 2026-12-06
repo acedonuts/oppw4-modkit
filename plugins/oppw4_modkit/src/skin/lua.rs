@@ -17,7 +17,7 @@ pub fn register(api: &Oppw4PluginApi) {
     let result = super::register_lua_module(api, &module);
     if result != 0 {
         log::write_line(format!(
-            "skin_patcher lua module register failed result={result}"
+            "oppw4_modkit skin lua module register failed result={result}"
         ));
     }
 }
@@ -34,7 +34,7 @@ unsafe extern "system" fn register_skin_patcher_module(
     {
         Ok(()) => 0,
         Err(error) => {
-            log::write_line(format!("skin_patcher lua module failed: {error}"));
+            log::write_line(format!("oppw4_modkit skin lua module failed: {error}"));
             -2
         }
     }
@@ -74,7 +74,7 @@ fn replace_costume(_: &Lua, (character, slot, model): (Table, u16, String)) -> m
     let name = character_name(&character)?;
     let model_id = character.get::<u16>("model_id").ok();
     log::write_line(format!(
-        "lua skin_patcher replace_costume character={name} model_id={model_id:?} slot={slot} model={model}"
+        "lua oppw4_modkit replace_costume character={name} model_id={model_id:?} slot={slot} model={model}"
     ));
     Ok(())
 }
@@ -91,7 +91,7 @@ fn replace_portrait(
     let name = character_name(&character)?;
     let model_id = character.get::<u16>("model_id").ok();
     log::write_line(format!(
-        "lua skin_patcher replace_portrait character={name} model_id={model_id:?} slot={slot} portrait={portrait}"
+        "lua oppw4_modkit replace_portrait character={name} model_id={model_id:?} slot={slot} portrait={portrait}"
     ));
     Ok(())
 }
@@ -100,7 +100,7 @@ fn character_name(character: &Table) -> mlua::Result<String> {
     character
         .get::<Option<String>>("canonical")?
         .or_else(|| character.get::<Option<String>>("name").ok().flatten())
-        .ok_or_else(|| mlua::Error::external("skin_patcher method called without a character"))
+        .ok_or_else(|| mlua::Error::external("oppw4_modkit skin method called without a character"))
 }
 
 #[cfg(test)]

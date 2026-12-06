@@ -12,7 +12,7 @@ pub struct HexPart<'a> {
     pub hex: &'a str,
 }
 
-const PROBE_HEADER: &str = r#"local mp = require("moveset_patcher")
+const PROBE_HEADER: &str = r#"local mp = require("oppw4_modkit")
 
 local function register(label, targets, tries)
   local notes = {}
@@ -104,17 +104,17 @@ fn direct_lua(
     hex: &[HexPart],
     hex_register_on: &[String],
 ) -> String {
-    let mut out = String::from("local moveset_patcher = require(\"moveset_patcher\")\n");
+    let mut out = String::from("local oppw4_modkit = require(\"oppw4_modkit\")\n");
     if let Some(part) = moveset {
         out.push_str(&format!(
-            "\nlocal moveset = moveset_patcher.moveset_file(\"{}\")\n\ncharacter.find(\"{}\"):replace_movesets(moveset)\n",
+            "\nlocal moveset = oppw4_modkit.moveset_file(\"{}\")\n\ncharacter.find(\"{}\"):replace_movesets(moveset)\n",
             lua_escape(part.file),
             lua_escape(&part.register_on[0]),
         ));
     }
     for part in hex {
         out.push_str(&format!(
-            "\nlocal {var} = \"{hex}\"\ncharacter.find(\"{name}\"):replace_movesets(moveset_patcher.moveset({{ payload_hex = {var}, target_entry = {entry} }}))\n",
+            "\nlocal {var} = \"{hex}\"\ncharacter.find(\"{name}\"):replace_movesets(oppw4_modkit.moveset({{ payload_hex = {var}, target_entry = {entry} }}))\n",
             var = part.var,
             hex = part.hex,
             name = lua_escape(&hex_register_on[0]),
@@ -142,7 +142,7 @@ pub fn extra_movesets_lua(style: LuaStyle, id: &str, parts: &[HexPart], register
                 out.push('\n');
             }
             LuaStyle::Direct => out.push_str(&format!(
-                "\nlocal {var} = \"{hex}\"\ncharacter.find(\"{name}\"):replace_movesets(moveset_patcher.moveset({{ payload_hex = {var}, target_entry = {entry} }}))\n",
+                "\nlocal {var} = \"{hex}\"\ncharacter.find(\"{name}\"):replace_movesets(oppw4_modkit.moveset({{ payload_hex = {var}, target_entry = {entry} }}))\n",
                 var = part.var,
                 hex = part.hex,
                 name = lua_escape(&register_on[0]),
@@ -158,7 +158,7 @@ pub const PATCH_FILE: &str = "edits.toml";
 pub fn patch_lua(id: &str) -> String {
     let id = lua_escape(id);
     format!(
-        "local mp = require(\"moveset_patcher\")\nif mp.patch == nil then\n  error(\"{id}: this moveset_patcher has no patch(); install the one built with moveset-tool's patch layout\")\nend\nmp.patch(\"{PATCH_FILE}\")\nprint(\"{id}: edits queued from {PATCH_FILE}\")\n"
+        "local mp = require(\"oppw4_modkit\")\nif mp.patch == nil then\n  error(\"{id}: this oppw4_modkit has no patch(); install the one built with oppw4-modkit's patch layout\")\nend\nmp.patch(\"{PATCH_FILE}\")\nprint(\"{id}: edits queued from {PATCH_FILE}\")\n"
     )
 }
 
@@ -176,7 +176,7 @@ pub fn to_hex(bytes: &[u8]) -> String {
 
 pub fn mod_toml(id: &str, name: &str, creator: &str) -> String {
     format!(
-        "[mod]\nid = \"{}\"\nname = \"{}\"\ncreator = \"{}\"\n\n[uses]\nplugins = [\"moveset_patcher\"]\n\n[entry]\nlua = \"mod.lua\"\n",
+        "[mod]\nid = \"{}\"\nname = \"{}\"\ncreator = \"{}\"\n\n[uses]\nplugins = [\"oppw4_modkit\"]\n\n[entry]\nlua = \"mod.lua\"\n",
         toml_escape(id),
         toml_escape(name),
         toml_escape(creator),

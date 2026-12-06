@@ -60,7 +60,7 @@ pub(crate) fn install(host: HostApi<'_>) {
     };
     log::write(
         host,
-        format!("moveset_patcher costume grant hook rva=0x{GRANT_SITE_RVA:x} {result}"),
+        format!("oppw4_modkit costume grant hook rva=0x{GRANT_SITE_RVA:x} {result}"),
     );
 }
 

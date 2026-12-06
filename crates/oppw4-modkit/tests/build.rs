@@ -380,7 +380,7 @@ fn moveset_copy_and_set_in_split_layout() {
     let lua = std::str::from_utf8(file(&result, "a", "mod.lua")).unwrap();
     assert_eq!(
         lua,
-        "local moveset_patcher = require(\"moveset_patcher\")\n\nlocal moveset = moveset_patcher.moveset_file(\"a.lua\")\n\ncharacter.find(\"luffy\"):replace_movesets(moveset)\n"
+        "local oppw4_modkit = require(\"oppw4_modkit\")\n\nlocal moveset = oppw4_modkit.moveset_file(\"a.lua\")\n\ncharacter.find(\"luffy\"):replace_movesets(moveset)\n"
     );
     let shared_lua = std::str::from_utf8(file(&result, "shared", "mod.lua")).unwrap();
     assert!(shared_lua.contains("register(\"entry 67\", { \"luffy_oni\" }, {"));
@@ -984,9 +984,9 @@ fn extra_moveset_ships_as_a_full_entry_in_the_split_layout() {
     );
     let result = split(&[recipe(&text)]).unwrap();
     let lua = std::str::from_utf8(file(&result, "r", "mod.lua")).unwrap();
-    assert!(lua.contains("moveset_patcher.moveset_file(\"r.lua\")"), "{lua}");
+    assert!(lua.contains("oppw4_modkit.moveset_file(\"r.lua\")"), "{lua}");
     assert!(
-        lua.contains("character.find(\"x\"):replace_movesets(moveset_patcher.moveset({ payload_hex = moveset68, target_entry = 68 }))"),
+        lua.contains("character.find(\"x\"):replace_movesets(oppw4_modkit.moveset({ payload_hex = moveset68, target_entry = 68 }))"),
         "{lua}"
     );
     let moveset = oppw4_modkit::moveset::Moveset::parse(file(&result, "r", "entry68.bin")).unwrap();
@@ -1449,4 +1449,57 @@ fn either_or_when_blocks_build_and_are_refused_only_when_both_are_on_at_load() {
     let both = load("alt_a = true\nalt_b = true\n");
     assert!(both.applied.is_empty(), "{:?}", both.applied);
     assert_eq!(both.refused.len(), 1, "{:?}", both.refused);
+}
+
+fn patch(recipes: &[Recipe]) -> Result<BuildResult, String> {
+    build(
+        &archive(),
+        recipes,
+        &BuildConfig {
+            layout: Layout::Patch,
+            shared_id: "shared".to_string(),
+        },
+    )
+}
+
+#[test]
+fn patch_merges_two_recipes_on_one_moveset_as_apply_does() {
+    let a = moveset_recipe("a", 69, "[[moveset.set]]\nsection = 0\nwhere = { w0 = 0x10 }\nset = { w3 = 1 }\n");
+    let b = moveset_recipe("b", 69, "[[moveset.set]]\nsection = 5\nwhere = { w0 = 0x21 }\nset = { w5 = 0x3f99999a }\n");
+    let built = patch(&[recipe(&a), recipe(&b)]).unwrap();
+    let edits: Vec<Recipe> = ["a", "b"]
+        .iter()
+        .map(|id| Recipe::parse(std::str::from_utf8(file(&built, id, "edits.toml")).unwrap()).unwrap())
+        .collect();
+    let linkdata = archive();
+    let from_edits = oppw4_modkit::build::apply(&linkdata, &edits);
+    let from_recipes = oppw4_modkit::build::apply(&linkdata, &[pinned(&a), pinned(&b)]);
+    assert_eq!(from_edits.applied, vec!["a".to_string(), "b".to_string()], "{:?}", from_edits.refused);
+    assert_eq!(from_recipes.applied, from_edits.applied, "{:?}", from_recipes.refused);
+    assert_ne!(from_edits.entries[&69], linkdata.entry(69).unwrap());
+    assert_eq!(from_edits.entries[&69], from_recipes.entries[&69]);
+}
+
+#[test]
+fn patch_refuses_clashing_moveset_ops_naming_both_recipes() {
+    let a = moveset_recipe("a", 69, "[[moveset.delete]]\nsection = 0\nwhere = { w0 = 0x10 }\n");
+    let b = moveset_recipe("b", 69, "[[moveset.set]]\nsection = 0\nwhere = { w0 = 0x10 }\nset = { w3 = 2 }\n");
+    let error = patch(&[recipe(&a), recipe(&b)]).unwrap_err();
+    assert!(error.contains("conflict in entry 69"), "{error}");
+    assert!(error.contains(" a ") && error.contains(" b "), "{error}");
+}
+
+#[test]
+fn rows_layout_refuses_two_recipes_on_one_moveset() {
+    let body = "[[moveset.set]]\nsection = 0\nwhere = { w0 = 0x10 }\nset = { w3 = 1 }\n";
+    let error = build(
+        &archive(),
+        &[recipe(&moveset_recipe("a", 69, body)), recipe(&moveset_recipe("b", 69, body))],
+        &BuildConfig {
+            layout: Layout::Rows,
+            shared_id: "shared".to_string(),
+        },
+    )
+    .unwrap_err();
+    assert!(error.contains("both replace moveset entry 69"), "{error}");
 }

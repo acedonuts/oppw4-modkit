@@ -72,7 +72,7 @@ fn is_tests_a_true_false_setting_either_way() {
 fn a_bad_value_keeps_the_default_for_an_is_false_block() {
     let mut recipe = parse(&row("{ setting = \"extra\", is = false }", 1251)).unwrap();
     let problems = recipe.apply_settings("extra = 3\n");
-    assert_eq!(problems, vec!["settings.toml: extra = 3 is not true or false, using the default false".to_string()]);
+    assert_eq!(problems, vec!["settings.toml: extra = 3 is not true/false, on/off or 1/0, using the default false".to_string()]);
     assert_eq!(recipe.settings["extra"], 0);
     assert!(recipe.switch_off().is_empty());
     assert_eq!(recipe.row.len(), 1);

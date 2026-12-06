@@ -88,7 +88,7 @@ impl Setting {
     fn check(&self, value: &toml::Value) -> Result<i64, String> {
         let name = &self.name;
         if self.is_bool() {
-            return value.as_bool().map(|on| on as i64).ok_or_else(|| format!("{name} = {value} is not true or false"));
+            return bool_value(value).ok_or_else(|| format!("{name} = {value} is not true/false, on/off or 1/0"));
         }
         let (min, max) = self.range();
         match value.as_integer() {
@@ -104,6 +104,48 @@ impl Setting {
             (self.min.unwrap_or(i64::MIN), self.max.unwrap_or(i64::MAX))
         }
     }
+}
+
+/// A true/false setting's value: `true`/`false`, `on`/`off` or `1`/`0`, as a boolean, an integer or a
+/// string (case-insensitive). 1 is on.
+fn bool_value(value: &toml::Value) -> Option<i64> {
+    match value {
+        toml::Value::Boolean(on) => Some(*on as i64),
+        toml::Value::Integer(number @ (0 | 1)) => Some(*number),
+        toml::Value::String(text) => match text.trim().to_ascii_lowercase().as_str() {
+            "true" | "on" | "1" => Some(1),
+            "false" | "off" | "0" => Some(0),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// Settings file text with a bare `on`/`off` value (not valid TOML) quoted, so `name = on` parses.
+fn quote_bare_on_off(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for line in text.split_inclusive('\n') {
+        let (body, end) = match line.strip_suffix('\n') {
+            Some(body) => (body, "\n"),
+            None => (line, ""),
+        };
+        let fixed = body.split_once('=').and_then(|(name, rest)| {
+            let (value, comment) = match rest.split_once('#') {
+                Some((value, comment)) => (value, Some(comment)),
+                None => (rest, None),
+            };
+            let word = value.trim();
+            let name = name.trim();
+            let is_name = !name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-');
+            (is_name && (word.eq_ignore_ascii_case("on") || word.eq_ignore_ascii_case("off"))).then(|| {
+                let comment = comment.map(|c| format!(" #{c}")).unwrap_or_default();
+                format!("{name} = \"{word}\"{comment}")
+            })
+        });
+        out.push_str(fixed.as_deref().unwrap_or(body));
+        out.push_str(end);
+    }
+    out
 }
 
 /// A number written in the recipe, or `{ setting = "name" }` for a setting's value.
@@ -185,6 +227,41 @@ impl When {
             Self::One(condition) => std::slice::from_ref(condition),
             Self::All(list) => list,
         }
+    }
+
+    /// True when no settings let both `a` and `b` hold: one is `false`, or on some setting their
+    /// conditions together leave no value (disjoint number ranges, or `is = true` against `is = false`).
+    /// A missing `when` always holds.
+    pub fn excludes(a: Option<&When>, b: Option<&When>) -> bool {
+        let (Some(a), Some(b)) = (a, b) else { return false };
+        if matches!(a, Self::Fixed(false)) || matches!(b, Self::Fixed(false)) {
+            return true;
+        }
+        let all: Vec<&Condition> = a.conditions().iter().chain(b.conditions()).collect();
+        let mut names: Vec<&str> = all.iter().map(|condition| condition.setting.as_str()).collect();
+        names.sort_unstable();
+        names.dedup();
+        names.into_iter().any(|name| {
+            let mut low = i64::MIN;
+            let mut high = i64::MAX;
+            let mut flag: Option<bool> = None;
+            for condition in all.iter().filter(|condition| condition.setting == name) {
+                match condition.comparisons().first() {
+                    None => {
+                        let want = condition.is.unwrap_or(true);
+                        if flag.is_some_and(|seen| seen != want) {
+                            return true;
+                        }
+                        flag = Some(want);
+                    }
+                    Some(&("above", bound)) => low = low.max(bound.saturating_add(1)),
+                    Some(&("at_least", bound)) => low = low.max(bound),
+                    Some(&("below", bound)) => high = high.min(bound.saturating_sub(1)),
+                    Some(&(_, bound)) => high = high.min(bound),
+                }
+            }
+            low > high
+        })
     }
 
     /// The first condition that fails with `settings`, or `None` when the block applies.
@@ -841,7 +918,7 @@ impl Recipe {
             let value = self.settings[&setting.name];
             if setting.is_bool() {
                 text.push_str(&format!(
-                    "# true or false, default {}\n{} = {}\n",
+                    "# true or false (also on/off, 1/0), default {}\n{} = {}\n",
                     setting.default_value() != 0,
                     setting.name,
                     value != 0
@@ -863,7 +940,7 @@ impl Recipe {
     /// does not parse leaves every setting at its default. Returns one line per problem.
     pub fn apply_settings(&mut self, text: &str) -> Vec<String> {
         let mut problems = Vec::new();
-        match toml::from_str::<toml::Table>(text) {
+        match toml::from_str::<toml::Table>(&quote_bare_on_off(text)) {
             Err(error) => {
                 problems.push(format!("{SETTINGS_FILE} does not parse, using every setting's default: {error}"));
             }

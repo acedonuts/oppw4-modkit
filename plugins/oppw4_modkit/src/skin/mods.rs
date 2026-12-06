@@ -172,7 +172,7 @@ fn replace_asset(
     let earlier = source_root(&earlier.source);
     (earlier != later).then(|| {
         format!(
-            "skin_patcher: {archive_name} file {file_name} from {} replaces {}",
+            "oppw4_modkit: {archive_name} file {file_name} from {} replaces {}",
             source_label(&later),
             source_label(&earlier)
         )
@@ -289,7 +289,7 @@ mod tests {
         assert_eq!(replace_asset("R2", &mut assets, loose("mods/alpha/R2/Body.g1m")), None);
         assert_eq!(
             replace_asset("R2", &mut assets, loose("mods/beta/R2/body.g1m")),
-            Some("skin_patcher: R2 file body.g1m from beta replaces alpha".to_string())
+            Some("oppw4_modkit: R2 file body.g1m from beta replaces alpha".to_string())
         );
         assert!(matches!(
             &assets["body.g1m"].source,
@@ -303,7 +303,7 @@ mod tests {
         assert_eq!(replace_asset("R2", &mut assets, zipped("mods/skins/a.zip", "x/R2/body.g1m")), None);
         assert_eq!(
             replace_asset("R2", &mut assets, loose("mods/beta/R2/body.g1m")),
-            Some("skin_patcher: R2 file body.g1m from beta replaces a.zip".to_string())
+            Some("oppw4_modkit: R2 file body.g1m from beta replaces a.zip".to_string())
         );
     }
 

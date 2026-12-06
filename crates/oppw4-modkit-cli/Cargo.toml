@@ -14,10 +14,6 @@ name = "oppw4-modkit"
 path = "src/main.rs"
 
 [[bin]]
-name = "moveset-tool"
-path = "src/main.rs"
-
-[[bin]]
 name = "moveset-dump"
 path = "src/bin/moveset-dump.rs"
 

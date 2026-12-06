@@ -169,7 +169,7 @@ fn the_default_layout_refuses_costume_add() {
         return;
     };
     let error = build_with(&linkdata, &[fixture()], Layout::Rows).unwrap_err();
-    assert!(error.contains("has no [[row]] form"), "{error}");
+    assert!(error.contains("is not built as [[row]] patches"), "{error}");
 }
 
 #[test]
@@ -258,7 +258,7 @@ fn two_recipes_writing_the_same_costume_merge_and_a_switched_off_row_warns() {
     )
     .unwrap();
     assert!(
-        built.report.iter().any(|line| line.starts_with("warning: a: entry 3 actor 8 is skipped by the costume prompt (row +0x4c 1, category 8 flags 0x8000)")),
+        built.report.iter().any(|line| line.starts_with("warning: a: entry 3 actor 8 is skipped by the costume prompt (row +0x3c 1, category 8 flags 0x8000)")),
         "{:?}",
         built.report
     );

@@ -14,7 +14,7 @@ pub(crate) const LEGACY_NAME_HASH_CATALOG_ZIP: &[u8] =
 pub(crate) fn initialize(api: &Oppw4PluginApi) -> i32 {
     log::initialize(api);
     log::write_line(format!(
-        "skin_patcher plugin initialized legacy_hash_catalog_zip_bytes={}",
+        "oppw4_modkit plugin initialized legacy_hash_catalog_zip_bytes={}",
         LEGACY_NAME_HASH_CATALOG_ZIP.len()
     ));
     lua::register(api);

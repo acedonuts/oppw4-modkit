@@ -1,0 +1,16 @@
+expect_sha256 = "6ee9b86038b392f1f28df8b941505cd6bb0b9aad5a001b51f739497a1804b8be"
+
+[mod]
+id = "table_3700"
+name = "Table 3700 fixture"
+creator = "tables test"
+
+[vanilla]
+3700 = 0x3950ff79
+
+[[row]]
+table = 3700
+op = "replace"
+key = { row = 0 }
+was = { w0 = 0x6 }
+set = { w0 = 0x7 }

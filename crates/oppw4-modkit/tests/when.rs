@@ -206,7 +206,7 @@ fn a_launch_option_switches_a_block_on() {
 fn a_bad_when_setting_value_keeps_its_default() {
     let mut recipe = Recipe::parse(&every_block("{ setting = \"on\" }")).unwrap();
     let problems = recipe.apply_settings("on = 3\n");
-    assert_eq!(problems, vec!["settings.toml: on = 3 is not true or false, using the default false".to_string()]);
+    assert_eq!(problems, vec!["settings.toml: on = 3 is not true/false, on/off or 1/0, using the default false".to_string()]);
     assert_eq!(recipe.settings["on"], 0);
     assert_eq!(counts(&recipe), BLOCKS);
 }

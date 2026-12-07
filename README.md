@@ -17,10 +17,7 @@ compatibility with existing mods.
 Requires Steam build `21009213` and [Glubus' patcher v0.2.1](https://github.com/Glubus/oppw4-patcher/releases).
 
 1. Place `dinput8.dll` from the patcher release next to `OPPW4.exe`.
-2. Delete any existing moveset and skin patcher plugin folders:
-   - `plugins/moveset_patcher/`
-   - `plugins/skin_patcher/`
-   - Community Moveset Plugin (contains `moveset_patcher.dll`)
+2. In `plugins/`, delete any folder that contains `moveset_patcher.dll` or `skin_patcher.dll`.
 3. Extract the [latest release](https://github.com/acedonuts/oppw4-modkit/releases/latest) into the game folder.
 
 Linux/Steam Deck launch options: `WINEDLLOVERRIDES="dinput8=n,b" %command%`

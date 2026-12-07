@@ -14,8 +14,7 @@ compatibility with existing mods.
 
 ## Installation
 
-Requires Steam build `21009213`, [Glubus' modloader](https://github.com/Glubus/oppw4-modloader) and
-[Glubus' patcher v0.2.1](https://github.com/Glubus/oppw4-patcher/releases).
+Requires Steam build `21009213` and [Glubus' patcher v0.2.1](https://github.com/Glubus/oppw4-patcher/releases).
 
 1. Place `dinput8.dll` from the patcher release next to `OPPW4.exe`.
 2. Delete any existing moveset and skin patcher plugin folders:
